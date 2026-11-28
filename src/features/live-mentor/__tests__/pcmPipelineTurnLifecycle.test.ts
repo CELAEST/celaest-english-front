@@ -167,20 +167,24 @@ describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
       return f;
     };
 
-    // During 350ms playback echo tail, moderate speaker bleed (rms = 0.02) is muted to digital zeros
+    // During playback echo tail, moderate speaker bleed (rms = 0.02) and brief 2-frame spikes (rms = 0.06) are gated to digital zeros
     engine.processMicFrame(makeWave(0.02), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4800);
+    engine.processMicFrame(makeWave(0.06), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4802);
+    engine.processMicFrame(makeWave(0.06), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4804);
     expect(levels[0]).toBe(0);
-    const maxBleed = sentChunks[0]!.reduce((m, b) => Math.max(m, b), 0);
-    expect(maxBleed).toBe(0);
+    expect(levels[1]).toBe(0);
+    expect(levels[2]).toBe(0);
+    expect(sentChunks[0]!.reduce((m, b) => Math.max(m, b), 0)).toBe(0);
+    expect(sentChunks[2]!.reduce((m, b) => Math.max(m, b), 0)).toBe(0);
 
-    // Sustained loud speech (rms = 0.12 for 2 frames) breaks through for intentional barge-in
-    for (let k = 0; k < 2; k++) {
+    // Sustained loud speech (rms = 0.12 for 4 frames) breaks through for intentional barge-in
+    for (let k = 0; k < 4; k++) {
       engine.processMicFrame(makeWave(0.12), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4810 + k);
     }
-    const bargeView = new Int16Array(sentChunks[2]!.buffer);
+    const bargeView = new Int16Array(sentChunks[6]!.buffer);
     const maxBarge = Array.from(bargeView).reduce((m, s) => Math.max(m, Math.abs(s)), 0);
     expect(maxBarge).toBeGreaterThan(3000);
-    expect(levels[2]).toBeGreaterThan(0.3);
+    expect(levels[6]).toBeGreaterThan(0.3);
 
     // Outside playback window, quiet laptop voice (rms = 0.012) receives soft preamp and exceeds 0.03 watchdog threshold
     const quietOut: Uint8Array[] = [];
@@ -319,5 +323,58 @@ describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
     expect(stopSpy).toHaveBeenCalled();
     expect(playNeuralSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalled();
+  });
+
+  it("flushPlayback invalidates stale pending async chunks and unexpected WS disconnect retries once then cleanly resets to idle", async () => {
+    const engine = new PcmAudioEngine();
+    const createBufferSpy = vi.fn(() => ({ getChannelData: () => new Float32Array(2) }));
+    const createBufferSourceSpy = vi.fn(() => ({
+      buffer: null,
+      connect: vi.fn(),
+      start: vi.fn(),
+      disconnect: vi.fn(),
+      onended: null,
+    }));
+    const fakeCtx = {
+      state: "suspended",
+      currentTime: 0,
+      destination: {},
+      resume: vi.fn().mockResolvedValue(undefined),
+      createBuffer: createBufferSpy,
+      createBufferSource: createBufferSourceSpy,
+    } as unknown as AudioContext;
+    (engine as unknown as { audioCtx: AudioContext }).audioCtx = fakeCtx;
+
+    engine.enqueuePcm24k(new Uint8Array([0x01, 0x02, 0x03, 0x04]));
+    engine.flushPlayback();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(createBufferSourceSpy).not.toHaveBeenCalled();
+
+    const ensureSpy = vi.spyOn(LiveCoachWsClient.prototype, "ensureConnected").mockResolvedValue(true);
+    const sendStartSpy = vi.spyOn(LiveCoachWsClient.prototype, "sendStart").mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const { result } = renderHook(() =>
+      useLiveRobotConversation(
+        {
+          userName: "Esteban",
+          cefrLevel: "A1",
+          profession: "Developer",
+          learningGoal: "Daily Conversation",
+        },
+        true,
+      ),
+    );
+
+    await act(async () => {
+      await result.current.startCall();
+    });
+
+    await act(async () => {
+      wsHandlers?.onDisconnected?.();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(ensureSpy).toHaveBeenCalledTimes(2);
+    expect(sendStartSpy).toHaveBeenCalledTimes(2);
+    expect(result.current.phase).toBe("idle");
   });
 });

@@ -4,9 +4,9 @@ import { attachPcmMicCapture, PcmCaptureHandle } from "./pcmWorkletCapture";
 
 const INPUT_TARGET_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
-const PLAYBACK_ECHO_TAIL_MS = 160;
-const BARGE_IN_RMS_THRESHOLD = 0.055;
-const BARGE_IN_CONSECUTIVE_FRAMES = 2;
+const PLAYBACK_ECHO_TAIL_MS = 220;
+const BARGE_IN_RMS_THRESHOLD = 0.075;
+const BARGE_IN_CONSECUTIVE_FRAMES = 4;
 const SOFT_PREAMP_RMS_THRESHOLD = 0.0045;
 const SOFT_PREAMP_GAIN = 2.0;
 const DEAD_DRIVER_TIMEOUT_MS = 4000;
@@ -80,6 +80,7 @@ export class PcmAudioEngine {
   private captureStartedAt = 0;
   private deadDriverReported = false;
   private silentUnlockDone = false;
+  private playbackGeneration = 0;
 
   public setOnDrained(cb: (() => void) | null): void {
     this.onDrained = cb;
@@ -138,6 +139,10 @@ export class PcmAudioEngine {
 
   public get hasPendingOrPlaying(): boolean {
     return this.activeSources.size > 0 || this.pendingEnqueues > 0;
+  }
+
+  public get isCapturingMic(): boolean {
+    return this.micStream !== null;
   }
 
   public markTurnComplete(): void {
@@ -319,47 +324,59 @@ export class PcmAudioEngine {
     return true;
   }
 
+  private schedulePcmBuffer(ctx: AudioContext, pcmBytes: Uint8Array): void {
+    const sampleCount = Math.floor(pcmBytes.byteLength / 2);
+    if (sampleCount <= 0) return;
+
+    const float32 = new Float32Array(sampleCount);
+    const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
+    for (let i = 0; i < sampleCount; i++) {
+      float32[i] = view.getInt16(i * 2, true) / 32768;
+    }
+
+    const buf = ctx.createBuffer(1, sampleCount, OUTPUT_SAMPLE_RATE);
+    buf.getChannelData(0).set(float32);
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.playbackAnalyser || ctx.destination);
+
+    const isFreshTurnStart = this.activeSources.size === 0 && this.nextPlayTime <= ctx.currentTime;
+    const cushion = isFreshTurnStart ? 0.045 : 0.01;
+    const startAt = Math.max(ctx.currentTime + cushion, this.nextPlayTime);
+    this.nextPlayTime = startAt + buf.duration;
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+      if (this.activeSources.size === 0) {
+        this.playbackEchoTailUntil = Date.now() + PLAYBACK_ECHO_TAIL_MS;
+      }
+      if (this.activeSources.size === 0 && this.pendingEnqueues === 0 && this.turnEnded) {
+        this.turnEnded = false;
+        this.onDrained?.();
+      }
+    };
+    src.start(startAt);
+  }
+
   public enqueuePcm24k(pcmBytes: Uint8Array): void {
     if (pcmBytes.byteLength < 2) return;
     this.turnEnded = false;
+    const gen = this.playbackGeneration;
+    if (this.audioCtx && this.audioCtx.state === "running") {
+      this.schedulePcmBuffer(this.audioCtx, pcmBytes);
+      return;
+    }
     this.pendingEnqueues += 1;
     void this.ensureContext()
       .then((ctx) => {
-        const sampleCount = Math.floor(pcmBytes.byteLength / 2);
-        if (sampleCount <= 0) return;
-
-        const float32 = new Float32Array(sampleCount);
-        const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
-        for (let i = 0; i < sampleCount; i++) {
-          float32[i] = view.getInt16(i * 2, true) / 32768;
-        }
-
-        const buf = ctx.createBuffer(1, sampleCount, OUTPUT_SAMPLE_RATE);
-        buf.getChannelData(0).set(float32);
-
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(this.playbackAnalyser || ctx.destination);
-
-        const startAt = Math.max(ctx.currentTime + 0.008, this.nextPlayTime);
-        this.nextPlayTime = startAt + buf.duration;
-        this.activeSources.add(src);
-        src.onended = () => {
-          this.activeSources.delete(src);
-          try {
-            src.disconnect();
-          } catch {
-            // ignore
-          }
-          if (this.activeSources.size === 0) {
-            this.playbackEchoTailUntil = Date.now() + PLAYBACK_ECHO_TAIL_MS;
-          }
-          if (this.activeSources.size === 0 && this.pendingEnqueues === 0 && this.turnEnded) {
-            this.turnEnded = false;
-            this.onDrained?.();
-          }
-        };
-        src.start(startAt);
+        if (gen !== this.playbackGeneration) return;
+        this.schedulePcmBuffer(ctx, pcmBytes);
       })
       .finally(() => {
         this.pendingEnqueues = Math.max(0, this.pendingEnqueues - 1);
@@ -387,6 +404,7 @@ export class PcmAudioEngine {
   }
 
   public flushPlayback(): void {
+    this.playbackGeneration += 1;
     this.nextPlayTime = 0;
     this.turnEnded = false;
     this.playbackEchoTailUntil = 0;
@@ -437,6 +455,7 @@ export class PcmAudioEngine {
   }
 
   public stopAll(): void {
+    this.playbackGeneration += 1;
     this.flushPlayback();
     this.stopMicOnly();
     this.silentUnlockDone = false;

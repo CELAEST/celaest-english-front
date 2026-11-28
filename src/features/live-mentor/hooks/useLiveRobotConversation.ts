@@ -64,6 +64,8 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maxSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wsReconnectAttemptedRef = useRef<boolean>(false);
   const stopCallRef = useRef<() => Promise<void>>(async () => {});
   const speakerPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -123,6 +125,10 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
       clearTimeout(maxSessionTimerRef.current);
       maxSessionTimerRef.current = null;
     }
+    if (connectingTimerRef.current) {
+      clearTimeout(connectingTimerRef.current);
+      connectingTimerRef.current = null;
+    }
   }, []);
 
   const armSilenceWatchdog = useCallback(() => {
@@ -169,7 +175,11 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
 
   const beginNegotiatedCapture = useCallback(
     async (mode: "native_audio" | "pipeline") => {
-      if (!callActiveRef.current || modeRef.current === mode) return;
+      if (!callActiveRef.current) return;
+      if (mode === "native_audio" && modeRef.current === "native_audio" && pcmEngineRef.current?.isCapturingMic) {
+        return;
+      }
+      if (modeRef.current === mode) return;
       modeRef.current = mode;
 
       if (mode === "native_audio") {
@@ -266,10 +276,41 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
     });
 
     ws.setHandlers({
+      onDisconnected: () => {
+        if (!callActiveRef.current) return;
+        if (!wsReconnectAttemptedRef.current) {
+          wsReconnectAttemptedRef.current = true;
+          void ws
+            .ensureConnected(5000)
+            .then((ok) => {
+              if (!callActiveRef.current || !ok) return false;
+              return ws.sendStart(profileRef.current);
+            })
+            .then((restarted) => {
+              if (!restarted && callActiveRef.current) {
+                teardownHardware();
+                setPhase("idle");
+              }
+            })
+            .catch(() => {
+              if (callActiveRef.current) {
+                teardownHardware();
+                setPhase("idle");
+              }
+            });
+          return;
+        }
+        teardownHardware();
+        setPhase("idle");
+      },
       onBinaryAudio: (buf) => {
         if (!callActiveRef.current || buf.byteLength < 2) return;
         const headerByte = new DataView(buf).getUint8(0);
         if (headerByte === 0x03) {
+          if (connectingTimerRef.current) {
+            clearTimeout(connectingTimerRef.current);
+            connectingTimerRef.current = null;
+          }
           // Mutually exclusive 24kHz PCM frame (Gemini Live OR Tier-2 Charon Lookahead)
           // Clear any empty MP3 clause bucket created by clause_start so player.isPlaying never blocks listening
           if (!usingPcmTurnRef.current) {
@@ -289,6 +330,10 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
           return;
         }
         if (headerByte === 0x01) {
+          if (connectingTimerRef.current) {
+            clearTimeout(connectingTimerRef.current);
+            connectingTimerRef.current = null;
+          }
           // Mutually exclusive Tier-2 Go MP3 frame
           desiredPipelineModeRef.current = "robot_speaking";
           setPhase("robot_speaking");
@@ -314,6 +359,10 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
               setPhase("thinking");
               if (modeRef.current === "pipeline") vadRecorderRef.current?.setMode("thinking");
             } else if (ev.phase === "speaking") {
+              if (connectingTimerRef.current) {
+                clearTimeout(connectingTimerRef.current);
+                connectingTimerRef.current = null;
+              }
               if (silenceTimerRef.current) {
                 clearTimeout(silenceTimerRef.current);
                 silenceTimerRef.current = null;
@@ -533,6 +582,7 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
       }, MAX_LIVE_SESSION_MS);
     };
 
+    wsReconnectAttemptedRef.current = false;
     const wsConnected = await wsClientRef.current!.ensureConnected(6500);
     if (wsConnected) {
       callActiveRef.current = true;
@@ -542,7 +592,36 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
       armMaxSessionLimit();
 
       const sent = await wsClientRef.current!.sendStart(profileRef.current);
-      if (sent) return;
+      if (sent) {
+        if (connectingTimerRef.current) clearTimeout(connectingTimerRef.current);
+        connectingTimerRef.current = setTimeout(() => {
+          connectingTimerRef.current = null;
+          if (!callActiveRef.current) return;
+          if (!wsReconnectAttemptedRef.current) {
+            wsReconnectAttemptedRef.current = true;
+            wsClientRef.current?.close();
+            void wsClientRef.current
+              ?.ensureConnected(5000)
+              .then((ok) => (ok && callActiveRef.current ? wsClientRef.current!.sendStart(profileRef.current) : false))
+              .then((restarted) => {
+                if (!restarted && callActiveRef.current) {
+                  teardownHardware();
+                  setPhase("idle");
+                }
+              })
+              .catch(() => {
+                if (callActiveRef.current) {
+                  teardownHardware();
+                  setPhase("idle");
+                }
+              });
+            return;
+          }
+          teardownHardware();
+          setPhase("idle");
+        }, 9000);
+        return;
+      }
     }
 
     callActiveRef.current = true;

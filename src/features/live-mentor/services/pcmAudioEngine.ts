@@ -4,9 +4,9 @@ import { attachPcmMicCapture, PcmCaptureHandle } from "./pcmWorkletCapture";
 
 const INPUT_TARGET_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
-const PLAYBACK_ECHO_TAIL_MS = 350;
-const BARGE_IN_RMS_THRESHOLD = 0.065;
-const BARGE_IN_CONSECUTIVE_FRAMES = 3;
+const PLAYBACK_ECHO_TAIL_MS = 160;
+const BARGE_IN_RMS_THRESHOLD = 0.055;
+const BARGE_IN_CONSECUTIVE_FRAMES = 2;
 const SOFT_PREAMP_RMS_THRESHOLD = 0.0045;
 const SOFT_PREAMP_GAIN = 2.0;
 const DEAD_DRIVER_TIMEOUT_MS = 4000;
@@ -254,7 +254,7 @@ export class PcmAudioEngine {
         src.buffer = buf;
         src.connect(this.playbackAnalyser || ctx.destination);
 
-        const startAt = Math.max(ctx.currentTime + 0.015, this.nextPlayTime);
+        const startAt = Math.max(ctx.currentTime + 0.008, this.nextPlayTime);
         this.nextPlayTime = startAt + buf.duration;
         this.activeSources.add(src);
         src.onended = () => {

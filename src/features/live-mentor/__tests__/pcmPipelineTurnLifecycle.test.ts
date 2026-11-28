@@ -171,14 +171,14 @@ describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
     const maxBleed = sentChunks[0]!.reduce((m, b) => Math.max(m, b), 0);
     expect(maxBleed).toBe(0);
 
-    // Sustained loud speech (rms = 0.12 for 3 frames) breaks through for intentional barge-in
-    for (let k = 0; k < 3; k++) {
+    // Sustained loud speech (rms = 0.12 for 2 frames) breaks through for intentional barge-in
+    for (let k = 0; k < 2; k++) {
       engine.processMicFrame(makeWave(0.12), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4810 + k);
     }
-    const bargeView = new Int16Array(sentChunks[3]!.buffer);
+    const bargeView = new Int16Array(sentChunks[2]!.buffer);
     const maxBarge = Array.from(bargeView).reduce((m, s) => Math.max(m, Math.abs(s)), 0);
     expect(maxBarge).toBeGreaterThan(3000);
-    expect(levels[3]).toBeGreaterThan(0.3);
+    expect(levels[2]).toBeGreaterThan(0.3);
 
     // Outside playback window, quiet laptop voice (rms = 0.012) receives soft preamp and exceeds 0.03 watchdog threshold
     const quietOut: Uint8Array[] = [];

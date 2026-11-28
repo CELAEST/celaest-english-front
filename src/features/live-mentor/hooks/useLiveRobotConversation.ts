@@ -79,6 +79,21 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
   }, [isViewActive]);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const handleVisibilityRestore = () => {
+      if (document.visibilityState === "visible" && callActiveRef.current) {
+        pcmEngineRef.current?.resumeIfInterrupted();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityRestore);
+    window.addEventListener("pageshow", handleVisibilityRestore);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityRestore);
+      window.removeEventListener("pageshow", handleVisibilityRestore);
+    };
+  }, []);
+
+  useEffect(() => {
     if (speakerPollRef.current) {
       clearInterval(speakerPollRef.current);
       speakerPollRef.current = null;

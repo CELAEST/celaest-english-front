@@ -66,17 +66,40 @@ async function ensureWorkletLoaded(ctx: AudioContext): Promise<void> {
 
 /**
  * Attaches off-thread AudioWorkletNode PCM capture to an AudioContext mic source,
- * falling back cleanly to ScriptProcessorNode when AudioWorklet is unavailable.
+ * falling back seamlessly to ScriptProcessorNode if AudioWorklet is unsupported or silent (e.g. iOS WKWebView).
  */
 export async function attachPcmMicCapture(
   ctx: AudioContext,
   source: MediaStreamAudioSourceNode,
   bufferSize: number,
   onSamples: (samples: Float32Array) => void,
+  workletTimeoutMs = 800,
 ): Promise<PcmCaptureHandle> {
   const zeroGain = ctx.createGain();
   zeroGain.gain.value = 0;
   zeroGain.connect(ctx.destination);
+
+  const attachScriptProcessorFallback = (): { disconnect: () => void } => {
+    const proc = ctx.createScriptProcessor(bufferSize, 1, 1);
+    proc.onaudioprocess = (ev: AudioProcessingEvent) => {
+      const ch = ev.inputBuffer.getChannelData(0);
+      if (ch && ch.length > 0) {
+        onSamples(ch);
+      }
+    };
+    source.connect(proc);
+    proc.connect(zeroGain);
+    return {
+      disconnect: () => {
+        proc.onaudioprocess = null;
+        try {
+          proc.disconnect();
+        } catch {
+          // ignore
+        }
+      },
+    };
+  };
 
   const canUseWorklet =
     typeof AudioWorkletNode === "function" &&
@@ -93,27 +116,61 @@ export async function attachPcmMicCapture(
         channelCount: 1,
         processorOptions: { frameSize: bufferSize },
       });
+      let receivedFrame = false;
+      let disconnected = false;
+      let fallbackHandle: { disconnect: () => void } | null = null;
+      let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const disconnectWorklet = () => {
+        workletNode.port.onmessage = null;
+        try {
+          workletNode.port.close();
+        } catch {
+          // ignore
+        }
+        try {
+          workletNode.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+
       workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+        if (disconnected) return;
         if (ev.data && ev.data.length > 0) {
+          if (!receivedFrame) {
+            receivedFrame = true;
+            if (watchdogTimer) {
+              clearTimeout(watchdogTimer);
+              watchdogTimer = null;
+            }
+          }
           onSamples(ev.data);
         }
       };
       source.connect(workletNode);
       workletNode.connect(zeroGain);
+
+      if (workletTimeoutMs > 0 && typeof ctx.createScriptProcessor === "function") {
+        watchdogTimer = setTimeout(() => {
+          watchdogTimer = null;
+          if (disconnected || receivedFrame) return;
+          disconnectWorklet();
+          fallbackHandle = attachScriptProcessorFallback();
+        }, workletTimeoutMs);
+      }
+
       return {
         usesWorklet: true,
         disconnect: () => {
-          workletNode.port.onmessage = null;
-          try {
-            workletNode.port.close();
-          } catch {
-            // ignore
+          disconnected = true;
+          if (watchdogTimer) {
+            clearTimeout(watchdogTimer);
+            watchdogTimer = null;
           }
-          try {
-            workletNode.disconnect();
-          } catch {
-            // ignore
-          }
+          disconnectWorklet();
+          fallbackHandle?.disconnect();
+          fallbackHandle = null;
           try {
             zeroGain.disconnect();
           } catch {
@@ -126,25 +183,11 @@ export async function attachPcmMicCapture(
     }
   }
 
-  const proc = ctx.createScriptProcessor(bufferSize, 1, 1);
-  proc.onaudioprocess = (ev: AudioProcessingEvent) => {
-    const ch = ev.inputBuffer.getChannelData(0);
-    if (ch && ch.length > 0) {
-      onSamples(ch);
-    }
-  };
-  source.connect(proc);
-  proc.connect(zeroGain);
-
+  const fb = attachScriptProcessorFallback();
   return {
     usesWorklet: false,
     disconnect: () => {
-      proc.onaudioprocess = null;
-      try {
-        proc.disconnect();
-      } catch {
-        // ignore
-      }
+      fb.disconnect();
       try {
         zeroGain.disconnect();
       } catch {

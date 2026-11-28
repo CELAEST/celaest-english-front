@@ -1,5 +1,7 @@
 import React from "react";
 import { LabHeader } from "./LabHeader";
+import { LiveNavDockLabShowcase } from "./LiveNavDockLabShowcase";
+import { LiveSessionSummaryLabShowcase } from "./LiveSessionSummaryLabShowcase";
 import { LiveVoiceLabShowcase } from "./LiveVoiceLabShowcase";
 import { PathwayHeaderEnterpriseShowcase } from "./PathwayHeaderEnterpriseShowcase";
 import { OrientationSceneShowcase } from "./OrientationSceneShowcase";
@@ -46,6 +48,12 @@ export const LabView: React.FC<LabViewProps> = ({ onBackToWorkspace }) => {
       <div className="w-full max-w-6xl flex flex-col space-y-10 pb-16">
         {/* Lab Header */}
         <LabHeader onBackToWorkspace={onBackToWorkspace} />
+
+        {/* SECTION 00.A: Redesigned Live Summary Modal Proposals */}
+        <LiveSessionSummaryLabShowcase />
+
+        {/* SECTION 00.B: Mobile Center-Live Dock & Desktop Rail Proposals */}
+        <LiveNavDockLabShowcase />
 
         {/* SECTION 00.LIVE_VOICE_LAB: Ultra-Fast Bilingual Voice Audition & TTFA */}
         <LiveVoiceLabShowcase />

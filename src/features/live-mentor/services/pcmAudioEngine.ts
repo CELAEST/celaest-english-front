@@ -38,9 +38,14 @@ export function downsampleFloat32ToInt16Pcm(
   const ratio = inputRate / targetRate;
   const outLength = Math.max(1, Math.floor(input.length / ratio));
   const out = new Int16Array(outLength);
+  const lastIdx = input.length - 1;
   for (let i = 0; i < outLength; i++) {
-    const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-    const s = shapeSample(input[idx]!);
+    const pos = i * ratio;
+    const idx0 = Math.min(lastIdx, Math.floor(pos));
+    const idx1 = Math.min(lastIdx, idx0 + 1);
+    const frac = pos - idx0;
+    const interpolated = input[idx0]! * (1 - frac) + input[idx1]! * frac;
+    const s = shapeSample(interpolated);
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return new Uint8Array(out.buffer);
@@ -60,6 +65,8 @@ export class PcmAudioEngine {
   private muteCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   private playbackAnalyser: AnalyserNode | null = null;
+  private mobileGainNode: GainNode | null = null;
+  private mobileCompressorNode: DynamicsCompressorNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
   private activeSources = new Set<AudioBufferSourceNode>();
   private pendingEnqueues = 0;
@@ -72,18 +79,57 @@ export class PcmAudioEngine {
   private nonZeroFrameSeen = false;
   private captureStartedAt = 0;
   private deadDriverReported = false;
+  private silentUnlockDone = false;
 
   public setOnDrained(cb: (() => void) | null): void {
     this.onDrained = cb;
   }
 
+  private static isSuspendedOrInterrupted(ctx: AudioContext | null | undefined): boolean {
+    if (!ctx) return false;
+    const state = ctx.state as string;
+    return state === "suspended" || state === "interrupted";
+  }
+
   public unlockPlayback(): void {
     if (typeof window === "undefined") return;
+    if (typeof navigator !== "undefined" && "audioSession" in navigator) {
+      try {
+        const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+        if (session && session.type !== "play-and-record") {
+          session.type = "play-and-record";
+        }
+      } catch {
+        // ignore unsupported audioSession write
+      }
+    }
     const w = window as unknown as { AudioContext?: unknown; webkitAudioContext?: unknown };
     if (typeof w.AudioContext !== "function" && typeof w.webkitAudioContext !== "function") {
       return;
     }
-    void this.ensureContext().catch(() => {});
+    try {
+      const ctx = this.initContextNodesSync();
+      if (!ctx) return;
+      if (PcmAudioEngine.isSuspendedOrInterrupted(ctx)) {
+        void ctx.resume().catch(() => {});
+      }
+      if (!this.silentUnlockDone && typeof ctx.createBuffer === "function") {
+        const silentBuf = ctx.createBuffer(1, 1, 22050);
+        const silentSrc = ctx.createBufferSource();
+        silentSrc.buffer = silentBuf;
+        silentSrc.connect(ctx.destination);
+        silentSrc.start(0);
+        this.silentUnlockDone = true;
+      }
+    } catch {
+      // ignore synchronous unlock errors in non-browser/test environments
+    }
+  }
+
+  public resumeIfInterrupted(): void {
+    if (PcmAudioEngine.isSuspendedOrInterrupted(this.audioCtx)) {
+      void this.audioCtx!.resume().catch(() => {});
+    }
   }
 
   public stopMicCaptureOnly(): void {
@@ -103,22 +149,63 @@ export class PcmAudioEngine {
     this.turnEnded = true;
   }
 
-  private async ensureContext(): Promise<AudioContext> {
+  private initContextNodesSync(): AudioContext | null {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (typeof Ctx !== "function") return null;
+
     if (!this.audioCtx || this.audioCtx.state === "closed") {
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioCtx = new Ctx();
+      this.silentUnlockDone = false;
+      this.audioCtx.onstatechange = () => {
+        if (
+          PcmAudioEngine.isSuspendedOrInterrupted(this.audioCtx) &&
+          (this.micStream !== null || this.activeSources.size > 0)
+        ) {
+          void this.audioCtx!.resume().catch(() => {});
+        }
+      };
+
       this.playbackAnalyser = this.audioCtx.createAnalyser();
       this.playbackAnalyser.fftSize = 128;
       this.playbackAnalyser.smoothingTimeConstant = 0.45;
-      this.playbackAnalyser.connect(this.audioCtx.destination);
+
+      let outputTail: AudioNode = this.playbackAnalyser;
+      if (isMobileDevice() && typeof this.audioCtx.createGain === "function") {
+        const mobileGain = this.audioCtx.createGain();
+        mobileGain.gain.value = 1.7;
+        this.mobileGainNode = mobileGain;
+        outputTail.connect(mobileGain);
+        outputTail = mobileGain;
+
+        if (typeof this.audioCtx.createDynamicsCompressor === "function") {
+          const compressor = this.audioCtx.createDynamicsCompressor();
+          compressor.threshold.value = -12;
+          compressor.knee.value = 30;
+          compressor.ratio.value = 4;
+          compressor.attack.value = 0.003;
+          compressor.release.value = 0.25;
+          this.mobileCompressorNode = compressor;
+          outputTail.connect(compressor);
+          outputTail = compressor;
+        }
+      }
+      outputTail.connect(this.audioCtx.destination);
       this.freqBins = new Uint8Array(new ArrayBuffer(this.playbackAnalyser.frequencyBinCount));
     }
-    if (this.audioCtx.state === "suspended") {
-      await this.audioCtx.resume().catch(() => {});
-    }
     return this.audioCtx;
+  }
+
+  private async ensureContext(): Promise<AudioContext> {
+    const ctx = this.initContextNodesSync();
+    if (!ctx) {
+      throw new Error("AudioContext unavailable");
+    }
+    if (PcmAudioEngine.isSuspendedOrInterrupted(ctx)) {
+      await ctx.resume().catch(() => {});
+    }
+    return ctx;
   }
 
   public processMicFrame(
@@ -352,6 +439,23 @@ export class PcmAudioEngine {
   public stopAll(): void {
     this.flushPlayback();
     this.stopMicOnly();
+    this.silentUnlockDone = false;
+    if (this.mobileCompressorNode) {
+      try {
+        this.mobileCompressorNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.mobileCompressorNode = null;
+    }
+    if (this.mobileGainNode) {
+      try {
+        this.mobileGainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.mobileGainNode = null;
+    }
     if (this.playbackAnalyser) {
       try {
         this.playbackAnalyser.disconnect();
@@ -362,6 +466,7 @@ export class PcmAudioEngine {
     }
     this.freqBins = null;
     if (this.audioCtx) {
+      this.audioCtx.onstatechange = null;
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
     }

@@ -1,3 +1,6 @@
+import { isMobileDevice } from "../../conversation/services/audioCaptureService";
+import { MobileAudioUnlocker } from "../../conversation/services/speechSynthesisService";
+
 interface ClauseBucket {
   turnId: number;
   clauseId: number;
@@ -58,6 +61,9 @@ export class RealtimeAudioPlayer {
   public stop(): void {
     this.activeTurnId = 0;
     this.turnDoneId = 0;
+    if (isMobileDevice()) {
+      MobileAudioUnlocker.stopSourceNode();
+    }
     for (const b of this.queue) {
       if (b.mseStream) this.disposeMseStream(b.mseStream);
     }
@@ -197,30 +203,58 @@ export class RealtimeAudioPlayer {
 
   private playCompleteClauseBlob(bucket: ClauseBucket): void {
     const blob = new Blob(bucket.chunks as BlobPart[], { type: "audio/mpeg" });
-    const url = URL.createObjectURL(blob);
-    this.activeUrls.add(url);
-    const audio = new Audio(url);
-    this.currentAudio = audio;
 
-    const finish = () => {
-      audio.onended = null;
-      audio.onerror = null;
-      if (this.currentAudio === audio) this.currentAudio = null;
-      this.activeUrls.delete(url);
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        // ignore
-      }
+    const advanceQueue = () => {
       if (this.playingBucket === bucket) {
         this.playingBucket = null;
         this.pumpQueue();
       }
     };
 
-    audio.onended = finish;
-    audio.onerror = finish;
-    void audio.play().catch(finish);
+    const playViaElement = () => {
+      const url = URL.createObjectURL(blob);
+      this.activeUrls.add(url);
+      const audio = new Audio(url);
+      this.currentAudio = audio;
+
+      const finish = () => {
+        audio.onended = null;
+        audio.onerror = null;
+        if (this.currentAudio === audio) this.currentAudio = null;
+        this.activeUrls.delete(url);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+        advanceQueue();
+      };
+
+      audio.onended = finish;
+      audio.onerror = finish;
+      void audio.play().catch(finish);
+    };
+
+    if (isMobileDevice()) {
+      void MobileAudioUnlocker.playNeuralBuffer(
+        blob,
+        {},
+        () => this.playingBucket === bucket,
+        undefined,
+        advanceQueue,
+      )
+        .then((started) => {
+          if (!started && this.playingBucket === bucket) {
+            playViaElement();
+          }
+        })
+        .catch(() => {
+          if (this.playingBucket === bucket) playViaElement();
+        });
+      return;
+    }
+
+    playViaElement();
   }
 
   private startLiveMseClause(bucket: ClauseBucket): void {

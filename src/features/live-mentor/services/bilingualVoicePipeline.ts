@@ -1,5 +1,8 @@
 import { ENV } from "../../../shared/constants/env";
-import { sanitizeSpeechForVoice } from "../../conversation/services/speechSynthesisService";
+import {
+  MobileAudioUnlocker,
+  sanitizeSpeechForVoice,
+} from "../../conversation/services/speechSynthesisService";
 
 export const BILINGUAL_MENTOR_VOICE = "en-US-AndrewMultilingualNeural";
 
@@ -40,10 +43,10 @@ async function fetchEdgeWorkerAudio(sentence: string, signal: AbortSignal): Prom
   }
 }
 
-async function prefetchSentenceBlobUrl(
+async function prefetchSentenceBlob(
   sentence: string,
   signal: AbortSignal,
-): Promise<string | null> {
+): Promise<Blob | null> {
   try {
     // Tier 1: Gemini 2.5 Flash TTS (Charon) — true intra-sentential EN+ES code-switching
     const charonRes = await fetch(`${ENV.apiUrl}/tts/stream`, {
@@ -55,7 +58,7 @@ async function prefetchSentenceBlobUrl(
     if (charonRes && charonRes.ok) {
       const charonBlob = await charonRes.blob();
       if (charonBlob && charonBlob.size > 44 && !signal.aborted) {
-        return URL.createObjectURL(charonBlob);
+        return charonBlob;
       }
     }
 
@@ -64,14 +67,14 @@ async function prefetchSentenceBlobUrl(
     if (res.ok) {
       const blob = await res.blob();
       if (blob && blob.size > 0 && !signal.aborted) {
-        return URL.createObjectURL(blob);
+        return blob;
       }
     }
 
     // Tier 3: Edge Workers AI fallback only if Go TTS is unreachable
     const edgeBlob = await fetchEdgeWorkerAudio(sentence, signal);
     if (edgeBlob && !signal.aborted) {
-      return URL.createObjectURL(edgeBlob);
+      return edgeBlob;
     }
     return null;
   } catch {
@@ -81,8 +84,8 @@ async function prefetchSentenceBlobUrl(
 
 /**
  * Tier-3 HTTP fallback speech pipeline:
- * - Strictly single active HTMLAudioElement (never invokes robotic window.speechSynthesis)
- * - Parallel sentence prefetch across Edge Worker Aura-2 Male & Go Neural Male
+ * - Strictly single active audio playback (Web Audio bypass on iOS Safari + HTMLAudioElement fallback)
+ * - Parallel sentence prefetch across Gemini Charon TTS, Go Neural Male, and Edge Worker Aura-2
  */
 export class BilingualVoicePipeline {
   private static abortCtrl: AbortController | null = null;
@@ -94,6 +97,7 @@ export class BilingualVoicePipeline {
       this.abortCtrl.abort();
       this.abortCtrl = null;
     }
+    MobileAudioUnlocker.stopSourceNode();
     if (this.currentAudio) {
       try {
         this.currentAudio.onended = null;
@@ -119,6 +123,7 @@ export class BilingualVoicePipeline {
     text: string,
     onSentenceStart?: (sentence: string) => void,
   ): Promise<void> {
+    MobileAudioUnlocker.unlock();
     this.stop();
     const sentences = splitConversationalSentences(text);
     if (sentences.length === 0) return;
@@ -126,23 +131,55 @@ export class BilingualVoicePipeline {
     const ctrl = new AbortController();
     this.abortCtrl = ctrl;
 
-    const prefetches = sentences.map((s) => prefetchSentenceBlobUrl(s, ctrl.signal));
+    const prefetches = sentences.map((s) => prefetchSentenceBlob(s, ctrl.signal));
 
     for (let i = 0; i < sentences.length; i++) {
       if (ctrl.signal.aborted) break;
       const sentence = sentences[i]!;
       onSentenceStart?.(sentence);
-      const blobUrl = await prefetches[i];
-      if (ctrl.signal.aborted) {
-        if (blobUrl) URL.revokeObjectURL(blobUrl);
-        break;
-      }
+      const blob = await prefetches[i];
+      if (ctrl.signal.aborted || !blob) break;
 
-      if (blobUrl) {
-        this.activeUrls.add(blobUrl);
-        await this.playBlobUrl(blobUrl, ctrl.signal);
-        this.activeUrls.delete(blobUrl);
+      await this.playBlob(blob, ctrl.signal);
+    }
+  }
+
+  private static async playBlob(blob: Blob, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return false;
+
+    const playedViaWebAudio = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      void MobileAudioUnlocker.playNeuralBuffer(
+        blob,
+        {},
+        () => !signal.aborted,
+        undefined,
+        () => done(true),
+      )
+        .then((started) => {
+          if (!started) done(false);
+        })
+        .catch(() => done(false));
+    });
+    if (playedViaWebAudio || signal.aborted) {
+      return playedViaWebAudio;
+    }
+
+    const blobUrl = URL.createObjectURL(blob);
+    this.activeUrls.add(blobUrl);
+    try {
+      return await this.playBlobUrl(blobUrl, signal);
+    } finally {
+      this.activeUrls.delete(blobUrl);
+      try {
         URL.revokeObjectURL(blobUrl);
+      } catch {
+        // ignore
       }
     }
   }

@@ -3,10 +3,12 @@ import { act, renderHook } from "@testing-library/react";
 import { useLiveRobotConversation } from "../hooks/useLiveRobotConversation";
 import { LiveCoachWsClient, LiveWsClientHandlers } from "../services/liveCoachWsClient";
 import { FastMicVadRecorder } from "../services/fastMicVadRecorder";
-import { computePerceptualMicLevel, PcmAudioEngine } from "../services/pcmAudioEngine";
+import { computePerceptualMicLevel, downsampleFloat32ToInt16Pcm, PcmAudioEngine } from "../services/pcmAudioEngine";
 import { attachPcmMicCapture } from "../services/pcmWorkletCapture";
+import { BilingualVoicePipeline } from "../services/bilingualVoicePipeline";
 import { SupabaseAuthAdapter } from "../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { ApiEntitlementRepository } from "../../../infrastructure/repositories/ApiEntitlementRepository";
+import { MobileAudioUnlocker } from "../../conversation/services/speechSynthesisService";
 import { DEFAULT_FREE_ENTITLEMENT } from "../../../domain/entities/ProductEntitlement";
 
 describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
@@ -240,5 +242,82 @@ describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
       URL.createObjectURL = originalCreateObjectUrl;
       URL.revokeObjectURL = originalRevokeObjectUrl;
     }
+  });
+
+  it("resamples 44.1kHz iOS audio with linear interpolation, recovers interrupted AudioContext, and falls back from silent AudioWorklet", async () => {
+    const ramp = new Float32Array([0, 0.25, 0.5, 0.75, 1.0, 0.5]);
+    const resampled = downsampleFloat32ToInt16Pcm(ramp, 44100, 16000);
+    const out16 = new Int16Array(resampled.buffer);
+    expect(out16.length).toBeGreaterThanOrEqual(2);
+    expect(out16[0]).toBe(0);
+    expect(out16[1]!).toBeGreaterThan(20000);
+
+    const engine = new PcmAudioEngine();
+    const resumeSpy = vi.fn().mockResolvedValue(undefined);
+    (engine as unknown as { audioCtx: AudioContext }).audioCtx = {
+      state: "interrupted",
+      resume: resumeSpy,
+    } as unknown as AudioContext;
+    engine.resumeIfInterrupted();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    const fakeGain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const fakeProc = { onaudioprocess: null as unknown, connect: vi.fn(), disconnect: vi.fn() };
+    const fakeSource = { connect: vi.fn() } as unknown as MediaStreamAudioSourceNode;
+    const fakeWorklet = {
+      port: { onmessage: null as unknown, close: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      configurable: true,
+      value: vi.fn(function () {
+        return fakeWorklet;
+      }),
+    });
+    URL.createObjectURL = vi.fn(() => "blob:silent-worklet");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const ctx = {
+        destination: {},
+        audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+        createGain: vi.fn(() => fakeGain),
+        createScriptProcessor: vi.fn(() => fakeProc),
+      } as unknown as AudioContext;
+      const handle = await attachPcmMicCapture(ctx, fakeSource, 2048, () => {}, 25);
+      expect(handle.usesWorklet).toBe(true);
+      await new Promise((r) => setTimeout(r, 45));
+      expect(fakeWorklet.disconnect).toHaveBeenCalled();
+      expect(ctx.createScriptProcessor).toHaveBeenCalledWith(2048, 1, 1);
+      handle.disconnect();
+      expect(fakeProc.disconnect).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: originalWorkletNode });
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
+
+  it("BilingualVoicePipeline.speakFluid unlocks synchronously and plays via MobileAudioUnlocker.playNeuralBuffer on iOS", async () => {
+    const unlockSpy = vi.spyOn(MobileAudioUnlocker, "unlock").mockImplementation(() => {});
+    const stopSpy = vi.spyOn(MobileAudioUnlocker, "stopSourceNode").mockImplementation(() => {});
+    const playNeuralSpy = vi
+      .spyOn(MobileAudioUnlocker, "playNeuralBuffer")
+      .mockImplementation(async (_blob, _opts, _active, _onStart, onEnd) => {
+        onEnd?.();
+        return true;
+      });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(new Uint8Array(64), { status: 200 }));
+
+    await BilingualVoicePipeline.speakFluid("I worked yesterday.");
+    expect(unlockSpy).toHaveBeenCalled();
+    expect(stopSpy).toHaveBeenCalled();
+    expect(playNeuralSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalled();
   });
 });

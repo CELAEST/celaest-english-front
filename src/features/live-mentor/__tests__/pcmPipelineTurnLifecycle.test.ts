@@ -3,7 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import { useLiveRobotConversation } from "../hooks/useLiveRobotConversation";
 import { LiveCoachWsClient, LiveWsClientHandlers } from "../services/liveCoachWsClient";
 import { FastMicVadRecorder } from "../services/fastMicVadRecorder";
-import { PcmAudioEngine } from "../services/pcmAudioEngine";
+import { computePerceptualMicLevel, PcmAudioEngine } from "../services/pcmAudioEngine";
+import { attachPcmMicCapture } from "../services/pcmWorkletCapture";
 import { SupabaseAuthAdapter } from "../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { ApiEntitlementRepository } from "../../../infrastructure/repositories/ApiEntitlementRepository";
 import { DEFAULT_FREE_ENTITLEMENT } from "../../../domain/entities/ProductEntitlement";
@@ -149,5 +150,95 @@ describe("useLiveRobotConversation — Charon PCM 0x03 turn lifecycle", () => {
     });
     expect(result.current.micModalOpen).toBe(true);
     expect(result.current.phase).toBe("idle");
+  });
+
+  it("gates speaker bleed during playback + 350ms tail while passing loud barge-in and soft-preamped quiet voice", () => {
+    const engine = new PcmAudioEngine();
+    (engine as unknown as { playbackEchoTailUntil: number }).playbackEchoTailUntil = 5000;
+
+    const sentChunks: Uint8Array[] = [];
+    const levels: number[] = [];
+
+    const makeWave = (amp: number) => {
+      const f = new Float32Array(1920);
+      for (let i = 0; i < f.length; i++) f[i] = i % 2 === 0 ? amp : -amp;
+      return f;
+    };
+
+    // During 350ms playback echo tail, moderate speaker bleed (rms = 0.02) is muted to digital zeros
+    engine.processMicFrame(makeWave(0.02), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4800);
+    expect(levels[0]).toBe(0);
+    const maxBleed = sentChunks[0]!.reduce((m, b) => Math.max(m, b), 0);
+    expect(maxBleed).toBe(0);
+
+    // Sustained loud speech (rms = 0.12 for 3 frames) breaks through for intentional barge-in
+    for (let k = 0; k < 3; k++) {
+      engine.processMicFrame(makeWave(0.12), 48000, (c) => sentChunks.push(c), (l) => levels.push(l), undefined, 4810 + k);
+    }
+    const bargeView = new Int16Array(sentChunks[3]!.buffer);
+    const maxBarge = Array.from(bargeView).reduce((m, s) => Math.max(m, Math.abs(s)), 0);
+    expect(maxBarge).toBeGreaterThan(3000);
+    expect(levels[3]).toBeGreaterThan(0.3);
+
+    // Outside playback window, quiet laptop voice (rms = 0.012) receives soft preamp and exceeds 0.03 watchdog threshold
+    const quietOut: Uint8Array[] = [];
+    let quietLevel = 0;
+    engine.processMicFrame(makeWave(0.012), 48000, (c) => quietOut.push(c), (l) => { quietLevel = l; }, undefined, 6000);
+    const quietInt16 = new Int16Array(quietOut[0]!.buffer);
+    const maxQuiet = Array.from(quietInt16).reduce((m, s) => Math.max(m, Math.abs(s)), 0);
+    expect(maxQuiet).toBeGreaterThan(700);
+    expect(quietLevel).toBeGreaterThan(0.15);
+    expect(computePerceptualMicLevel(0.012)).toBeGreaterThan(0.15);
+  });
+
+  it("attachPcmMicCapture uses AudioWorkletNode when supported and falls back to ScriptProcessorNode otherwise", async () => {
+    const fakeGain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    const fakeProc = { onaudioprocess: null as unknown, connect: vi.fn(), disconnect: vi.fn() };
+    const fakeSource = { connect: vi.fn() } as unknown as MediaStreamAudioSourceNode;
+    const fallbackCtx = {
+      destination: {},
+      createGain: vi.fn(() => fakeGain),
+      createScriptProcessor: vi.fn(() => fakeProc),
+    } as unknown as AudioContext;
+
+    const fbHandle = await attachPcmMicCapture(fallbackCtx, fakeSource, 2048, () => {});
+    expect(fbHandle.usesWorklet).toBe(false);
+    expect(fallbackCtx.createScriptProcessor).toHaveBeenCalledWith(2048, 1, 1);
+    fbHandle.disconnect();
+    expect(fakeProc.disconnect).toHaveBeenCalled();
+
+    const originalWorkletNode = globalThis.AudioWorkletNode;
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    const fakeWorkletInstance = {
+      port: { onmessage: null as unknown, close: vi.fn() },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const WorkletMock = vi.fn(function () {
+      return fakeWorkletInstance;
+    });
+    Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: WorkletMock });
+    URL.createObjectURL = vi.fn(() => "blob:mock-worklet");
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const workletCtx = {
+        destination: {},
+        audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+        createGain: vi.fn(() => fakeGain),
+      } as unknown as AudioContext;
+
+      const wHandle = await attachPcmMicCapture(workletCtx, fakeSource, 2048, () => {});
+      expect(wHandle.usesWorklet).toBe(true);
+      expect(workletCtx.audioWorklet.addModule).toHaveBeenCalledWith("blob:mock-worklet");
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock-worklet");
+      wHandle.disconnect();
+      expect(fakeWorkletInstance.disconnect).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: originalWorkletNode });
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
   });
 });

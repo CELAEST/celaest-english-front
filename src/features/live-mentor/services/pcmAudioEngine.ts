@@ -1,19 +1,36 @@
 import { isMobileDevice } from "../../conversation/services/audioCaptureService";
 import { acquireOptimalMicStream } from "../../conversation/services/audioHardwareSelector";
-import { connectAnalyserAliveSink } from "../../conversation/services/pcmWavRecorder";
+import { attachPcmMicCapture, PcmCaptureHandle } from "./pcmWorkletCapture";
 
 const INPUT_TARGET_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
+const PLAYBACK_ECHO_TAIL_MS = 350;
+const BARGE_IN_RMS_THRESHOLD = 0.065;
+const BARGE_IN_CONSECUTIVE_FRAMES = 3;
+const SOFT_PREAMP_RMS_THRESHOLD = 0.0045;
+const SOFT_PREAMP_GAIN = 2.0;
+const DEAD_DRIVER_TIMEOUT_MS = 4000;
 
-function downsampleFloat32ToInt16Pcm(
+export function computePerceptualMicLevel(rms: number): number {
+  if (rms <= 0.003) return 0;
+  return Math.min(1, Math.pow((rms - 0.003) * 14, 0.72));
+}
+
+export function downsampleFloat32ToInt16Pcm(
   input: Float32Array,
   inputRate: number,
   targetRate: number,
+  preampGain = 1,
 ): Uint8Array {
+  const shapeSample = (raw: number): number => {
+    const shaped = preampGain !== 1 ? Math.tanh(raw * preampGain) : raw;
+    return Math.max(-1, Math.min(1, shaped));
+  };
+
   if (inputRate === targetRate) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]!));
+      const s = shapeSample(input[i]!);
       out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
     return new Uint8Array(out.buffer);
@@ -23,7 +40,7 @@ function downsampleFloat32ToInt16Pcm(
   const out = new Int16Array(outLength);
   for (let i = 0; i < outLength; i++) {
     const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-    const s = Math.max(-1, Math.min(1, input[idx]!));
+    const s = shapeSample(input[idx]!);
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return new Uint8Array(out.buffer);
@@ -31,16 +48,15 @@ function downsampleFloat32ToInt16Pcm(
 
 /**
  * Full-duplex Web Audio PCM engine for Gemini Live native audio-to-audio calls:
- * - Captures continuous 16 kHz Int16 LE PCM mic frames with hardware echoCancellation
- * - Schedules 24 kHz Int16 LE PCM model audio chunks gaplessly on AudioContext timeline
- * - Exposes instant <5ms flushPlayback() on barge-in + real-time speaker energy metering
+ * - Captures continuous 16 kHz Int16 LE PCM mic frames off-thread via AudioWorkletNode
+ * - Suppresses speaker-bleed echo during playback (+350ms tail) while preserving loud barge-in
+ * - Applies soft voice preamp for quiet laptop mics and detects silent zero-only hardware drivers
  */
 export class PcmAudioEngine {
   private audioCtx: AudioContext | null = null;
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
-  private micProcessor: ScriptProcessorNode | null = null;
-  private aliveSink: GainNode | null = null;
+  private micCapture: PcmCaptureHandle | null = null;
   private muteCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   private playbackAnalyser: AnalyserNode | null = null;
@@ -50,6 +66,12 @@ export class PcmAudioEngine {
   private turnEnded = false;
   private onDrained: (() => void) | null = null;
   private nextPlayTime = 0;
+
+  private playbackEchoTailUntil = 0;
+  private bargeInHotFrames = 0;
+  private nonZeroFrameSeen = false;
+  private captureStartedAt = 0;
+  private deadDriverReported = false;
 
   public setOnDrained(cb: (() => void) | null): void {
     this.onDrained = cb;
@@ -99,6 +121,66 @@ export class PcmAudioEngine {
     return this.audioCtx;
   }
 
+  public processMicFrame(
+    samples: Float32Array,
+    inputSampleRate: number,
+    onPcm16Chunk: (bytes: Uint8Array) => void,
+    onMicLevel: (level: number) => void,
+    onMicMuted?: () => void,
+    nowMs = Date.now(),
+  ): void {
+    if (!samples || samples.length === 0) return;
+
+    let sumSq = 0;
+    let maxAbs = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i]!;
+      const av = v < 0 ? -v : v;
+      if (av > maxAbs) maxAbs = av;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / samples.length);
+
+    if (maxAbs > 0) {
+      this.nonZeroFrameSeen = true;
+    } else if (
+      !this.nonZeroFrameSeen &&
+      !this.deadDriverReported &&
+      this.captureStartedAt > 0 &&
+      nowMs - this.captureStartedAt >= DEAD_DRIVER_TIMEOUT_MS
+    ) {
+      this.deadDriverReported = true;
+      onMicMuted?.();
+      return;
+    }
+
+    const inPlaybackWindow =
+      this.activeSources.size > 0 ||
+      this.pendingEnqueues > 0 ||
+      nowMs < this.playbackEchoTailUntil;
+
+    if (inPlaybackWindow) {
+      if (rms >= BARGE_IN_RMS_THRESHOLD) {
+        this.bargeInHotFrames += 1;
+      } else {
+        this.bargeInHotFrames = 0;
+      }
+      if (this.bargeInHotFrames < BARGE_IN_CONSECUTIVE_FRAMES) {
+        onMicLevel(0);
+        const ratio = inputSampleRate > 0 ? inputSampleRate / INPUT_TARGET_RATE : 3;
+        const outLength = Math.max(1, Math.floor(samples.length / ratio));
+        onPcm16Chunk(new Uint8Array(outLength * 2));
+        return;
+      }
+    } else {
+      this.bargeInHotFrames = 0;
+    }
+
+    onMicLevel(computePerceptualMicLevel(rms));
+    const preampGain = !inPlaybackWindow && rms >= SOFT_PREAMP_RMS_THRESHOLD ? SOFT_PREAMP_GAIN : 1;
+    onPcm16Chunk(downsampleFloat32ToInt16Pcm(samples, inputSampleRate, INPUT_TARGET_RATE, preampGain));
+  }
+
   public async startMicCapture(
     onPcm16Chunk: (bytes: Uint8Array) => void,
     onMicLevel: (level: number) => void,
@@ -116,6 +198,10 @@ export class PcmAudioEngine {
 
     const ctx = await this.ensureContext();
     this.micStream = stream;
+    this.nonZeroFrameSeen = false;
+    this.deadDriverReported = false;
+    this.bargeInHotFrames = 0;
+    this.captureStartedAt = Date.now();
 
     const track = stream.getAudioTracks()[0];
     const scheduleMuteCheck = () => {
@@ -131,32 +217,18 @@ export class PcmAudioEngine {
       scheduleMuteCheck();
       track.onmute = () => scheduleMuteCheck();
     }
-    this.micSource = ctx.createMediaStreamSource(stream);
-    const proc = ctx.createScriptProcessor(2048, 1, 1);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    this.micSource.connect(analyser);
-    this.aliveSink = connectAnalyserAliveSink(ctx, analyser);
 
-    proc.onaudioprocess = (ev) => {
+    const source = ctx.createMediaStreamSource(stream);
+    this.micSource = source;
+    const captureHandle = await attachPcmMicCapture(ctx, source, 2048, (samples) => {
       if (!this.micStream) return;
-      const samples = ev.inputBuffer.getChannelData(0);
-      let sumSq = 0;
-      for (let i = 0; i < samples.length; i++) {
-        const v = samples[i]!;
-        sumSq += v * v;
-      }
-      const rms = Math.min(1, Math.sqrt(sumSq / samples.length) * 3.8);
-      onMicLevel(rms);
-      onPcm16Chunk(downsampleFloat32ToInt16Pcm(samples, ctx.sampleRate, INPUT_TARGET_RATE));
-    };
-
-    this.micSource.connect(proc);
-    const procMute = ctx.createGain();
-    procMute.gain.value = 0;
-    proc.connect(procMute);
-    procMute.connect(ctx.destination);
-    this.micProcessor = proc;
+      this.processMicFrame(samples, ctx.sampleRate, onPcm16Chunk, onMicLevel, onMicMuted);
+    });
+    if (this.micStream !== stream) {
+      captureHandle.disconnect();
+      return false;
+    }
+    this.micCapture = captureHandle;
     return true;
   }
 
@@ -191,6 +263,9 @@ export class PcmAudioEngine {
             src.disconnect();
           } catch {
             // ignore
+          }
+          if (this.activeSources.size === 0) {
+            this.playbackEchoTailUntil = Date.now() + PLAYBACK_ECHO_TAIL_MS;
           }
           if (this.activeSources.size === 0 && this.pendingEnqueues === 0 && this.turnEnded) {
             this.turnEnded = false;
@@ -227,6 +302,8 @@ export class PcmAudioEngine {
   public flushPlayback(): void {
     this.nextPlayTime = 0;
     this.turnEnded = false;
+    this.playbackEchoTailUntil = 0;
+    this.bargeInHotFrames = 0;
     for (const src of Array.from(this.activeSources)) {
       try {
         src.onended = null;
@@ -240,26 +317,17 @@ export class PcmAudioEngine {
   }
 
   private stopMicOnly(): void {
+    this.captureStartedAt = 0;
+    this.nonZeroFrameSeen = false;
+    this.deadDriverReported = false;
+    this.bargeInHotFrames = 0;
     if (this.muteCheckTimer) {
       clearTimeout(this.muteCheckTimer);
       this.muteCheckTimer = null;
     }
-    if (this.micProcessor) {
-      this.micProcessor.onaudioprocess = null;
-      try {
-        this.micProcessor.disconnect();
-      } catch {
-        // ignore
-      }
-      this.micProcessor = null;
-    }
-    if (this.aliveSink) {
-      try {
-        this.aliveSink.disconnect();
-      } catch {
-        // ignore
-      }
-      this.aliveSink = null;
+    if (this.micCapture) {
+      this.micCapture.disconnect();
+      this.micCapture = null;
     }
     if (this.micSource) {
       try {

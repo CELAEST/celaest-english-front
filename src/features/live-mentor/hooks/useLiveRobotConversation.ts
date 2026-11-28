@@ -167,7 +167,7 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
           },
           (lvl) => {
             setMicLevel(lvl);
-            if (lvl > 0.06) armSilenceWatchdog();
+            if (lvl > 0.03) armSilenceWatchdog();
           },
           () => {
             if (!callActiveRef.current) return;
@@ -299,6 +299,10 @@ export function useLiveRobotConversation(profile: CoachProfileContext, isViewAct
               setPhase("thinking");
               if (modeRef.current === "pipeline") vadRecorderRef.current?.setMode("thinking");
             } else if (ev.phase === "speaking") {
+              if (silenceTimerRef.current) {
+                clearTimeout(silenceTimerRef.current);
+                silenceTimerRef.current = null;
+              }
               desiredPipelineModeRef.current = "robot_speaking";
               setPhase("robot_speaking");
               if (modeRef.current === "pipeline") vadRecorderRef.current?.setMode("robot_speaking");

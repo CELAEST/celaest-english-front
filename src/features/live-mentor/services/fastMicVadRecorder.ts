@@ -1,6 +1,7 @@
 import { isMobileDevice } from "../../conversation/services/audioCaptureService";
 import { acquireOptimalMicStream } from "../../conversation/services/audioHardwareSelector";
 import { encodeMonoPcm16ToWavBlob } from "../../conversation/services/pcmWavRecorder";
+import { attachPcmMicCapture, PcmCaptureHandle } from "./pcmWorkletCapture";
 
 export interface FastVadCallbacks {
   onVolume: (level: number) => void;
@@ -40,8 +41,7 @@ export class FastMicVadRecorder {
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
-  private processorNode: ScriptProcessorNode | null = null;
-  private silentGainNode: GainNode | null = null;
+  private micCapture: PcmCaptureHandle | null = null;
 
   private mode: "idle" | "listening" | "robot_speaking" | "thinking" = "idle";
   private callbacks: FastVadCallbacks | null = null;
@@ -109,7 +109,7 @@ export class FastMicVadRecorder {
     try {
       this.unlockAudioContextSync();
       const ctx = this.audioCtx;
-      if (!ctx || typeof ctx.createScriptProcessor !== "function") {
+      if (!ctx || typeof ctx.createMediaStreamSource !== "function") {
         return false;
       }
       if (ctx.state === "suspended") {
@@ -118,21 +118,15 @@ export class FastMicVadRecorder {
 
       const inputSampleRate = ctx.sampleRate || 48000;
       const source = ctx.createMediaStreamSource(acquired);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      const silentGain = ctx.createGain();
-      silentGain.gain.value = 0;
-
-      processor.onaudioprocess = (ev: AudioProcessingEvent) => {
-        this.handleAudioFrame(ev.inputBuffer.getChannelData(0), inputSampleRate);
-      };
-
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(ctx.destination);
-
       this.sourceNode = source;
-      this.processorNode = processor;
-      this.silentGainNode = silentGain;
+      const captureHandle = await attachPcmMicCapture(ctx, source, 4096, (samples) => {
+        this.handleAudioFrame(samples, inputSampleRate);
+      });
+      if (this.stream !== acquired) {
+        captureHandle.disconnect();
+        return false;
+      }
+      this.micCapture = captureHandle;
       return true;
     } catch {
       this.stopCaptureNodesOnly();
@@ -178,22 +172,9 @@ export class FastMicVadRecorder {
     this.preSpeechRing = [];
     this.bargeInFrames = 0;
 
-    if (this.processorNode) {
-      this.processorNode.onaudioprocess = null;
-      try {
-        this.processorNode.disconnect();
-      } catch {
-        // ignore
-      }
-      this.processorNode = null;
-    }
-    if (this.silentGainNode) {
-      try {
-        this.silentGainNode.disconnect();
-      } catch {
-        // ignore
-      }
-      this.silentGainNode = null;
+    if (this.micCapture) {
+      this.micCapture.disconnect();
+      this.micCapture = null;
     }
     if (this.sourceNode) {
       try {

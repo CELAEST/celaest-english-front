@@ -413,66 +413,133 @@ const MobileBottomDock: React.FC<{
   accentVariant?: string | undefined;
   cinemaDimmed?: boolean | undefined;
 }> = ({ navItems, activeItem, onSelectNav, accentVariant = "bauhaus_geometry", cinemaDimmed = false }) => {
+  const liveIdx = navItems.findIndex((item) => item.id === "live");
+  const leftItems = liveIdx >= 0 ? navItems.slice(0, liveIdx) : navItems.slice(0, 3);
+  const liveItem = liveIdx >= 0 ? navItems[liveIdx] : null;
+  const rightItems = liveIdx >= 0 ? navItems.slice(liveIdx + 1) : navItems.slice(3);
+  const liveActive = liveItem ? activeItem === liveItem.id : false;
+
+  const renderSideButton = (item: { id: string; label: string; renderIcon: (active: boolean) => React.ReactNode }) => {
+    const isActive = activeItem === item.id;
+    return (
+      <motion.button
+        key={item.id}
+        type="button"
+        aria-label={item.label}
+        whileTap={{ scale: 0.91 }}
+        onClick={() => {
+          MobileAudioUnlocker.unlock();
+          onSelectNav?.(item.id);
+        }}
+        onMouseEnter={() => prefetchTabRoute(item.id)}
+        onTouchStart={() => {
+          MobileAudioUnlocker.unlock();
+          prefetchTabRoute(item.id);
+        }}
+        onFocus={() => prefetchTabRoute(item.id)}
+        className={`relative w-10 h-10 flex items-center justify-center rounded-xl transition-colors duration-150 cursor-pointer ${
+          isActive ? "text-white" : "text-zinc-400 hover:text-zinc-100"
+        }`}
+      >
+        {isActive && (
+          <motion.div
+            layoutId="activeMobileNavBlock"
+            transition={{ type: "spring", stiffness: 420, damping: 30 }}
+            className={`absolute inset-0 rounded-xl z-0 border ${
+              accentVariant === "architectural_monolith"
+                ? "bg-amber-400/20 border-amber-400/40"
+                : "bg-white/[0.11] border-white/[0.08]"
+            }`}
+          />
+        )}
+        <div className="relative z-10 flex items-center justify-center">{item.renderIcon(isActive)}</div>
+      </motion.button>
+    );
+  };
+
   return (
     <nav
       aria-label="Mobile Navigation"
-      className={`lg:hidden fixed bottom-4 left-4 right-4 z-50 h-[54px] max-w-[400px] mx-auto bg-[#0B0B11]/90 backdrop-blur-2xl border border-white/[0.08] rounded-[20px] flex items-center justify-between px-2.5 shadow-[0_14px_40px_rgba(0,0,0,0.8)] select-none transition-all duration-300 ${
+      className={`lg:hidden fixed bottom-4 left-4 right-4 z-50 h-[58px] max-w-[400px] mx-auto bg-[#0B0B13]/95 backdrop-blur-2xl border border-white/[0.1] rounded-[22px] flex items-center justify-between px-3 shadow-[0_14px_40px_rgba(0,0,0,0.85)] select-none transition-all duration-300 ${
         cinemaDimmed ? "opacity-0 pointer-events-none translate-y-4" : "opacity-100 translate-y-0"
       }`}
       style={{ paddingBottom: "max(0px, env(safe-area-inset-bottom))" }}
     >
-      {navItems.map((item) => {
-        const isActive = activeItem === item.id;
-        const isCenterLive = item.id === "live";
-        const activePillClass =
-          accentVariant === "architectural_monolith"
-            ? "bg-amber-400/90"
-            : isCenterLive
-              ? "bg-[#F4F4F6]"
-              : "bg-white/[0.12]";
+      <div className="flex items-center gap-1">{leftItems.map(renderSideButton)}</div>
 
-        return (
-          <React.Fragment key={item.id}>
-            {isCenterLive && <span aria-hidden="true" className="w-[1px] h-4 bg-white/[0.08] shrink-0" />}
-            <button
-              aria-label={item.label}
-              onClick={() => {
-                MobileAudioUnlocker.unlock();
-                if (onSelectNav) onSelectNav(item.id);
-              }}
-              onMouseEnter={() => prefetchTabRoute(item.id)}
-              onTouchStart={() => {
-                MobileAudioUnlocker.unlock();
-                prefetchTabRoute(item.id);
-              }}
-              onFocus={() => prefetchTabRoute(item.id)}
-              className={`relative w-10 h-10 flex items-center justify-center rounded-xl transition-colors duration-150 cursor-pointer ${
-                isActive
-                  ? isCenterLive && accentVariant !== "architectural_monolith"
-                    ? "text-[#09090B]"
-                    : accentVariant === "architectural_monolith"
-                      ? "text-[#09090B]"
-                      : "text-white"
-                  : isCenterLive
-                    ? "text-white/85 hover:text-white"
-                    : "text-zinc-400 hover:text-white"
-              }`}
-            >
-              {isActive && (
-                <motion.div
-                  layoutId="activeMobileNavBlock"
-                  transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                  className={`absolute inset-0 rounded-xl z-0 ${activePillClass}`}
-                />
-              )}
-              <div className="relative z-10 flex items-center justify-center">
-                {item.renderIcon(isActive)}
-              </div>
-            </button>
-            {isCenterLive && <span aria-hidden="true" className="w-[1px] h-4 bg-white/[0.08] shrink-0" />}
-          </React.Fragment>
-        );
-      })}
+      {liveItem && (
+        <motion.button
+          key={liveItem.id}
+          type="button"
+          aria-label={liveItem.label}
+          initial={false}
+          animate={{ y: liveActive ? -13 : -10, scale: liveActive ? 1.04 : 1 }}
+          whileHover={{ scale: liveActive ? 1.07 : 1.04 }}
+          whileTap={{ scale: 0.93 }}
+          transition={{ type: "spring", stiffness: 420, damping: 24 }}
+          onClick={() => {
+            MobileAudioUnlocker.unlock();
+            onSelectNav?.(liveItem.id);
+          }}
+          onMouseEnter={() => prefetchTabRoute(liveItem.id)}
+          onTouchStart={() => {
+            MobileAudioUnlocker.unlock();
+            prefetchTabRoute(liveItem.id);
+          }}
+          onFocus={() => prefetchTabRoute(liveItem.id)}
+          style={
+            liveActive
+              ? {
+                  background: "radial-gradient(circle at 30% 20%, #8B5CF6 0%, #5B35D5 58%, #221452 100%)",
+                  border: "1px solid rgba(255, 255, 255, 0.25)",
+                  boxShadow:
+                    "0 10px 28px rgba(112, 72, 232, 0.48), inset 0 1px 1px rgba(255, 255, 255, 0.35), 0 0 0 4px rgba(11, 11, 19, 0.96)",
+                }
+              : {
+                  background: "radial-gradient(circle at 50% 25%, #1E1B33 0%, #11101C 72%)",
+                  border: "1px solid rgba(167, 139, 250, 0.35)",
+                  boxShadow:
+                    "0 10px 26px rgba(0, 0, 0, 0.88), 0 0 18px rgba(139, 92, 246, 0.22), 0 0 0 4px rgba(11, 11, 19, 0.96)",
+                }
+          }
+          className="relative w-[54px] h-[54px] shrink-0 rounded-full flex items-center justify-center cursor-pointer text-white"
+        >
+          {liveActive ? (
+            <motion.span
+              aria-hidden="true"
+              animate={{ opacity: [0.35, 0.65, 0.35], scale: [1, 1.08, 1] }}
+              transition={{ duration: 2.8, repeat: Infinity, ease: "easeInOut" }}
+              className="absolute -inset-1 rounded-full bg-violet-500/25 blur-md pointer-events-none"
+            />
+          ) : (
+            <>
+              <motion.span
+                aria-hidden="true"
+                animate={{ rotate: 360 }}
+                transition={{ duration: 5.5, repeat: Infinity, ease: "linear" }}
+                className="absolute -inset-[1.5px] rounded-full pointer-events-none"
+                style={{
+                  background:
+                    "conic-gradient(from 0deg, rgba(34,211,238,0.85), rgba(139,92,246,0.75), transparent 55%)",
+                  WebkitMask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                  WebkitMaskComposite: "xor",
+                  maskComposite: "exclude",
+                  padding: "1.5px",
+                }}
+              />
+              <span
+                aria-hidden="true"
+                className="absolute bottom-[6px] w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_8px_#22D3EE]"
+              />
+            </>
+          )}
+          <span className="relative z-10 flex items-center justify-center">
+            <CyberLiveRobotIcon isActive={liveActive} size={23} />
+          </span>
+        </motion.button>
+      )}
+
+      <div className="flex items-center gap-1">{rightItems.map(renderSideButton)}</div>
     </nav>
   );
 };

@@ -74,7 +74,7 @@ export const LinguaLiveRobotView: React.FC<LinguaLiveRobotViewProps> = ({
 
   return (
     <div
-      className="relative h-dvh w-full overflow-hidden flex flex-col items-center justify-between pt-16 pb-[88px] px-4 lg:pt-8 lg:pb-10 lg:px-28 select-none"
+      className="relative h-dvh w-full overflow-hidden flex flex-col items-center justify-between pt-16 pb-[104px] px-4 lg:pt-8 lg:pb-10 lg:px-28 select-none"
       style={{ background: "var(--bg-app)", color: "var(--text-primary)" }}
     >
       <LiveStageBackdrop

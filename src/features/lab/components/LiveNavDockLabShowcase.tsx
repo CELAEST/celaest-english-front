@@ -1,10 +1,12 @@
 import React, { useState } from "react";
-import { LayoutGrid, Mic } from "lucide-react";
+import { LayoutGrid, Mic, Sparkles } from "lucide-react";
 import {
   DockElevatedCenterOrb,
   DockSculptedCenterNotch,
   DockSplitTwinIslands,
   DockVoiceCapsuleCenter,
+  ELEVATED_ORB_ACTIVE_VARIANTS,
+  ElevatedOrbActiveStyle,
   LAB_CENTER_LIVE,
   LAB_LEFT_NAV,
   LAB_RIGHT_NAV,
@@ -21,13 +23,21 @@ type DockProposalId = (typeof DOCK_PROPOSALS)[number]["id"];
 
 export const LiveNavDockLabShowcase: React.FC = () => {
   const [selected, setSelected] = useState<DockProposalId>("orb");
-  const [compareAll, setCompareAll] = useState(false);
+  const [orbActiveStyle, setOrbActiveStyle] = useState<ElevatedOrbActiveStyle>("obsidian_violet");
+  const [compareOrbGrid, setCompareOrbGrid] = useState(true);
   const [activeTab, setActiveTab] = useState<string>("live");
 
-  const renderDock = (id: DockProposalId) => {
+  const renderDock = (id: DockProposalId, styleOverride?: ElevatedOrbActiveStyle, scope?: string) => {
     switch (id) {
       case "orb":
-        return <DockElevatedCenterOrb activeTab={activeTab} onSelect={setActiveTab} />;
+        return (
+          <DockElevatedCenterOrb
+            activeTab={activeTab}
+            onSelect={setActiveTab}
+            liveActiveStyle={styleOverride ?? orbActiveStyle}
+            layoutScope={scope}
+          />
+        );
       case "islands":
         return <DockSplitTwinIslands activeTab={activeTab} onSelect={setActiveTab} />;
       case "notch":
@@ -37,72 +47,146 @@ export const LiveNavDockLabShowcase: React.FC = () => {
     }
   };
 
+  const desktopLiveActiveStyle = (): React.CSSProperties => {
+    if (activeTab !== "live") return {};
+    switch (orbActiveStyle) {
+      case "obsidian_violet":
+        return {
+          background: "radial-gradient(circle at 30% 20%, #8B5CF6 0%, #5B35D5 58%, #221452 100%)",
+          boxShadow: "0 0 18px rgba(139,92,246,0.48)",
+        };
+      case "stealth_rim":
+        return {
+          background: "#12101F",
+          border: "1px solid rgba(34,211,238,0.55)",
+          boxShadow: "0 0 16px rgba(139,92,246,0.3)",
+        };
+      case "smoked_glass":
+        return {
+          background: "linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(28,25,48,0.92) 100%)",
+          border: "1px solid rgba(255,255,255,0.24)",
+        };
+      case "living_halo":
+        return {
+          background: "#1A1632",
+          border: "1px solid rgba(139,92,246,0.75)",
+          boxShadow: "0 0 18px rgba(139,92,246,0.38)",
+        };
+    }
+  };
+
   return (
     <section className="rounded-3xl p-5 sm:p-7 space-y-5 bg-[#090812] border border-white/[0.08]">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-lg font-semibold text-white">00.B Mobile Dock Central (Live en el Medio) & Sidebar — 4 Propuestas</h2>
-            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200">
-              Mobile-First · Zero Overlap
+            <h2 className="text-lg font-semibold text-white">00.B Mobile Dock Central (Live en el Medio) & Sidebar</h2>
+            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200">
+              Dark-Luxury · Zero Blanco Plano
             </span>
           </div>
           <p className="text-xs text-zinc-400 mt-1">
-            Toca los íconos para probar la posición central de Live sobre la pantalla móvil y su equilibrio con el botón INICIAR.
+            4 acabados limpios y dinámicos para el estado <strong className="text-white">prendido</strong> de tu Orb Elevado (sin círculo blanco plano). Toca cualquier ícono para alternar prendido/apagado.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCompareAll((v) => !v)}
-          className={`px-3 py-1.5 rounded-xl text-xs inline-flex items-center gap-1.5 cursor-pointer border self-start ${
-            compareAll
-              ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
-              : "bg-white/[0.03] border-white/[0.08] text-zinc-300"
-          }`}
-        >
-          <LayoutGrid className="w-3.5 h-3.5" />
-          <span>{compareAll ? "Ver 1 en teléfono" : "Comparar los 4 Docks"}</span>
-        </button>
+        <div className="flex items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={() => setActiveTab((prev) => (prev === "live" ? "pathway" : "live"))}
+            className="px-3 py-1.5 rounded-xl text-xs inline-flex items-center gap-1.5 cursor-pointer border bg-white/[0.05] border-white/[0.12] text-white hover:bg-white/[0.1]"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+            <span>{activeTab === "live" ? "Ver Apagado" : "Ver Prendido"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelected("orb");
+              setCompareOrbGrid((v) => !v);
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs inline-flex items-center gap-1.5 cursor-pointer border ${
+              compareOrbGrid && selected === "orb"
+                ? "bg-cyan-500/20 border-cyan-400/40 text-cyan-200"
+                : "bg-white/[0.03] border-white/[0.08] text-zinc-300"
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>{compareOrbGrid && selected === "orb" ? "Ver en Teléfono" : "Comparar A1–A4"}</span>
+          </button>
+        </div>
       </div>
 
-      {!compareAll && (
+      {/* Selector de estilo de prendido A1-A4 para el Orb Elevado */}
+      <div className="space-y-2">
+        <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-zinc-400">
+          Acabados Prendido para A · Orb Elevado
+        </span>
         <div className="flex flex-wrap gap-2">
-          {DOCK_PROPOSALS.map((p) => (
+          {ELEVATED_ORB_ACTIVE_VARIANTS.map((v) => (
             <button
-              key={p.id}
+              key={v.id}
               type="button"
-              onClick={() => setSelected(p.id)}
+              onClick={() => {
+                setSelected("orb");
+                setOrbActiveStyle(v.id);
+                setActiveTab("live");
+              }}
               className={`px-3.5 py-2 rounded-xl text-xs cursor-pointer border transition-colors ${
-                selected === p.id
-                  ? "bg-cyan-500/20 border-cyan-400/50 text-white"
+                selected === "orb" && orbActiveStyle === v.id
+                  ? "bg-violet-500/25 border-violet-400/60 text-white"
                   : "bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-white"
               }`}
             >
-              <span className="font-semibold">{p.label}</span>
+              <span className="font-semibold">{v.label}</span>
             </button>
           ))}
         </div>
-      )}
+      </div>
 
-      {compareAll ? (
+      {/* Otros estilos base B/C/D por si quieres alternar */}
+      <div className="flex flex-wrap gap-2">
+        {DOCK_PROPOSALS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => {
+              setSelected(p.id);
+              if (p.id !== "orb") setCompareOrbGrid(false);
+            }}
+            className={`px-3 py-1.5 rounded-lg text-[11px] cursor-pointer border transition-colors ${
+              selected === p.id
+                ? "bg-cyan-500/20 border-cyan-400/50 text-white"
+                : "bg-white/[0.02] border-white/[0.06] text-zinc-400 hover:text-white"
+            }`}
+          >
+            <span>{p.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {selected === "orb" && compareOrbGrid ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-          {DOCK_PROPOSALS.map((p) => (
+          {ELEVATED_ORB_ACTIVE_VARIANTS.map((v) => (
             <div
-              key={p.id}
-              className="rounded-2xl p-4 space-y-4 bg-[#05050A] border border-white/[0.06]"
+              key={v.id}
+              className="rounded-2xl p-4 pt-5 space-y-5 bg-[#05050A] border border-white/[0.06]"
             >
-              <div>
-                <p className="text-xs font-semibold text-white">{p.label}</p>
-                <p className="text-[11px] text-zinc-400">{p.desc}</p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-white">{v.label}</p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">{v.desc}</p>
+                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.05] text-zinc-300">
+                  {activeTab === "live" ? "Prendido" : "Apagado"}
+                </span>
               </div>
-              <div className="pt-3">{renderDock(p.id)}</div>
+              <div className="pt-3">{renderDock("orb", v.id, `cmp-${v.id}`)}</div>
             </div>
           ))}
         </div>
       ) : (
         <div className="flex flex-col lg:flex-row items-center justify-center gap-8 pt-2">
-          {/* Simulated 390px mobile stage with bottom clearance */}
           <div className="w-full max-w-[390px] h-[340px] rounded-[34px] border border-white/[0.12] bg-gradient-to-b from-[#0C1020] via-[#070811] to-[#040409] p-3 flex flex-col justify-between relative overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-3 pt-1 text-[10px] font-mono text-zinc-400">
               <span>9:41</span>
@@ -119,10 +203,9 @@ export const LiveNavDockLabShowcase: React.FC = () => {
               </div>
             </div>
 
-            <div className="pb-1">{renderDock(selected)}</div>
+            <div className="pb-1">{renderDock(selected, orbActiveStyle, "phone")}</div>
           </div>
 
-          {/* Matching Desktop Rail Accent Preview */}
           <div className="hidden sm:flex flex-col items-center gap-2 bg-[#06060E] border border-white/[0.08] rounded-2xl p-3">
             <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400">Desktop</span>
             <div className="flex flex-col items-center gap-1.5">
@@ -142,10 +225,9 @@ export const LiveNavDockLabShowcase: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveTab("live")}
-                className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer transition-all ${
-                  activeTab === "live"
-                    ? "bg-[#F4F4F6] text-[#09090F] shadow-[0_0_18px_rgba(139,92,246,0.45)]"
-                    : "bg-white/[0.08] text-white border border-violet-400/30"
+                style={desktopLiveActiveStyle()}
+                className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer transition-all text-white ${
+                  activeTab === "live" ? "" : "bg-[#141320] border border-white/15"
                 }`}
               >
                 {LAB_CENTER_LIVE.renderIcon(activeTab === "live", 20)}

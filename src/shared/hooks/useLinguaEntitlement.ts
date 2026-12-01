@@ -65,10 +65,21 @@ async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<Pro
 
   const syncToken = ++syncSeq;
   const runPromise = (async (): Promise<ProductEntitlement> => {
+    const fetchWithRetry = async () => {
+      try {
+        return force
+          ? await ApiEntitlementRepository.getEntitlement("lingua", { force: true })
+          : await ApiEntitlementRepository.getEntitlement("lingua");
+      } catch (firstErr) {
+        if (isTestEnv) throw firstErr;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        ApiEntitlementRepository.invalidateEntitlementCache("lingua");
+        return await ApiEntitlementRepository.getEntitlement("lingua", { force: true });
+      }
+    };
+
     try {
-      const resolved = force
-        ? await ApiEntitlementRepository.getEntitlement("lingua", { force: true })
-        : await ApiEntitlementRepository.getEntitlement("lingua");
+      const resolved = await fetchWithRetry();
       if (syncSeq === syncToken) {
         inFlightSync = null;
       }
@@ -171,10 +182,16 @@ export function useLinguaEntitlement() {
     let active = true;
     const init = async () => {
       let checkoutReturned = false;
+      let trialSync = false;
       let returnedSessionId = "";
       if (typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
         const sessionId = params.get("session_id");
+        trialSync = params.get("trial_sync") === "1";
+        if (trialSync) {
+          ApiEntitlementRepository.invalidateEntitlementCache("lingua");
+          params.delete("trial_sync");
+        }
         if (sessionId) {
           checkoutReturned = true;
           returnedSessionId = sessionId;
@@ -187,12 +204,14 @@ export function useLinguaEntitlement() {
           params.delete("success");
           params.delete("product_id");
           params.delete("trial");
+        }
+        if (sessionId || trialSync) {
           const query = params.toString();
           const cleanUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
           window.history.replaceState({}, "", cleanUrl);
         }
       }
-      const resolved = await syncLinguaEntitlement({ force: checkoutReturned });
+      const resolved = await syncLinguaEntitlement({ force: checkoutReturned || trialSync });
       if (checkoutReturned && resolved.hasAccess) {
         trackConversionEvent("purchase", {
           transaction_id: returnedSessionId,

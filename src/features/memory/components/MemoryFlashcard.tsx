@@ -10,6 +10,7 @@ import {
 } from "./subcomponents";
 import { Bookmark, Trash2, RotateCw, Volume2 } from "lucide-react";
 import { SpeechSynthesisService, MobileAudioUnlocker } from "../../conversation/services/speechSynthesisService";
+import { formatGoodIntervalLabel } from "../services/memorySrsSchedule";
 
 export interface MemoryFlashcardProps {
   card: MemoryCard;
@@ -57,8 +58,17 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
 
     useEffect(() => {
       setIsPlayingAudio(false);
+      setSelectedScore(null);
+      setConfirmingDelete(false);
+      setIsBookmarked(card.bookmarked ?? false);
       SpeechSynthesisService.stop();
-    }, [card.id]);
+    }, [card.id, card.bookmarked]);
+
+    useEffect(() => {
+      if (!isFlipped) {
+        setSelectedScore(null);
+      }
+    }, [isFlipped]);
 
     const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
       if (typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches) return;
@@ -177,10 +187,34 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
     const formattedTotal = totalCards < 10 ? `0${totalCards}` : `${totalCards}`;
 
     const ratingChips = [
-      { label: "Again", interval: "<1m", score: 1 },
-      { label: "Hard", interval: "12h", score: 2 },
-      { label: "Good", interval: "1d", score: 3 },
-      { label: "Easy", interval: "4d", score: 5 },
+      {
+        label: "Again",
+        interval: "<1m",
+        score: 1,
+        hint: "Repetir en esta sesión (<1m)",
+        hoverStyle: "hover:border-rose-400/30 hover:bg-rose-500/[0.08] hover:text-rose-100",
+      },
+      {
+        label: "Hard",
+        interval: "12h",
+        score: 2,
+        hint: "Costó recordarla · Vuelve en 12h",
+        hoverStyle: "hover:border-amber-400/30 hover:bg-amber-500/[0.08] hover:text-amber-100",
+      },
+      {
+        label: "Good",
+        interval: formatGoodIntervalLabel(card),
+        score: 3,
+        hint: "Bien recordada · Siguiente repaso programado",
+        hoverStyle: "hover:border-[#A78BFA]/35 hover:bg-[#A78BFA]/[0.1] hover:text-white",
+      },
+      {
+        label: "Easy",
+        interval: "No mostrar",
+        score: 5,
+        hint: "Dominada · No se mostrará más",
+        hoverStyle: "hover:border-emerald-400/35 hover:bg-emerald-500/[0.09] hover:text-emerald-100",
+      },
     ];
 
     return (
@@ -224,7 +258,11 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
           {/* ═══════════════════════════════════════════════════════════════════
               FRONT FACE: Minimalist Luxury Glass
              ═══════════════════════════════════════════════════════════════════ */}
-          <article className="absolute inset-0 w-full h-full [backface-visibility:hidden] rounded-3xl p-3.5 xs:p-4 sm:p-6 lg:p-7 bg-gradient-to-b from-[#0d0b1a]/95 via-[#070510]/98 to-[#020206] border border-white/[0.1] shadow-[0_24px_50px_rgba(0,0,0,0.85),0_4px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.12)] flex flex-col justify-between overflow-hidden">
+          <article
+            className={`absolute inset-0 w-full h-full [backface-visibility:hidden] rounded-3xl p-3.5 xs:p-4 sm:p-6 lg:p-7 bg-gradient-to-b from-[#0d0b1a]/95 via-[#070510]/98 to-[#020206] border border-white/[0.1] shadow-[0_24px_50px_rgba(0,0,0,0.85),0_4px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.12)] flex flex-col justify-between overflow-hidden ${
+              isFlipped ? "pointer-events-none" : "pointer-events-auto"
+            }`}
+          >
             {/* Top 1px Specular Hairline */}
             <div className="absolute top-0 left-1/4 right-1/4 h-[1px] bg-gradient-to-r from-transparent via-violet-400/30 to-transparent pointer-events-none" />
 
@@ -241,6 +279,7 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
 
                 <button
                   type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={handleBookmarkToggle}
                   aria-label={isBookmarked ? "Remove bookmark" : "Bookmark card"}
                   className={`min-w-[36px] min-h-[36px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
@@ -253,6 +292,7 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
                 {onDelete && (
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={handleDeleteClick}
                     aria-label={confirmingDelete ? "Confirm delete card" : "Delete card"}
                     title={confirmingDelete ? "Toca de nuevo para confirmar" : "Eliminar tarjeta"}
@@ -328,7 +368,11 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
           {/* ═══════════════════════════════════════════════════════════════════
               BACK FACE: Minimalist Luxury Glass ($180^\circ$ Flip)
              ═══════════════════════════════════════════════════════════════════ */}
-          <article className="absolute inset-0 w-full h-full [backface-visibility:hidden] [transform:rotateY(180deg)] rounded-3xl p-3.5 xs:p-4.5 sm:p-6 lg:p-7 bg-gradient-to-b from-[#0d0b1a]/95 via-[#070510]/98 to-[#020206] border border-white/[0.1] shadow-[0_24px_50px_rgba(0,0,0,0.85),0_4px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.12)] flex flex-col justify-between overflow-hidden">
+          <article
+            className={`absolute inset-0 w-full h-full [backface-visibility:hidden] [transform:rotateY(180deg)] rounded-3xl p-3.5 xs:p-4.5 sm:p-6 lg:p-7 bg-gradient-to-b from-[#0d0b1a]/95 via-[#070510]/98 to-[#020206] border border-white/[0.1] shadow-[0_24px_50px_rgba(0,0,0,0.85),0_4px_16px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.12)] flex flex-col justify-between overflow-hidden ${
+              isFlipped ? "pointer-events-auto" : "pointer-events-none"
+            }`}
+          >
             {/* Top 1px Specular Hairline */}
             <div className="absolute top-0 left-1/4 right-1/4 h-[1px] bg-gradient-to-r from-transparent via-violet-400/30 to-transparent pointer-events-none" />
 
@@ -345,6 +389,7 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
               <div className="flex items-center gap-1.5 sm:gap-2.5">
                 <button
                   type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={handlePlayVoice}
                   aria-label="Listen to pronunciation"
                   className="min-w-[36px] min-h-[36px] p-1.5 rounded-lg flex items-center justify-center text-white/40 hover:text-white hover:bg-white/[0.05] transition-colors cursor-pointer"
@@ -354,6 +399,7 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
 
                 <button
                   type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={handleBookmarkToggle}
                   aria-label={isBookmarked ? "Remove bookmark" : "Bookmark card"}
                   className={`min-w-[36px] min-h-[36px] p-1.5 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
@@ -366,6 +412,7 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
                 {onDelete && (
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={handleDeleteClick}
                     aria-label={confirmingDelete ? "Confirm delete card" : "Delete card"}
                     title={confirmingDelete ? "Toca de nuevo para confirmar" : "Eliminar tarjeta"}
@@ -402,23 +449,27 @@ export const MemoryFlashcard: React.FC<MemoryFlashcardProps> = React.memo(
                     <button
                       key={chip.label}
                       type="button"
+                      title={chip.hint}
+                      aria-label={`${chip.label} (${chip.interval})`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
                       onClick={(e) => handleScoreClick(e, chip.score)}
-                      className={`py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-center transition-all cursor-pointer min-h-[44px] flex flex-col justify-center ${
+                      className={`py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-center border transition-all cursor-pointer min-h-[44px] flex flex-col justify-center ${
                         isSelected
-                          ? "bg-white text-black font-semibold shadow-[0_0_12px_rgba(255,255,255,0.3)]"
-                          : "bg-white/[0.03] text-white/50 hover:bg-white/[0.08] hover:text-white active:scale-95"
+                          ? "bg-white text-black border-white font-semibold shadow-[0_0_14px_rgba(255,255,255,0.28)]"
+                          : `bg-white/[0.03] border-white/[0.06] text-white/65 ${chip.hoverStyle} active:scale-95`
                       }`}
                     >
                       <span className="block text-[11px] sm:text-xs font-mono uppercase leading-tight">{chip.label}</span>
-                      <span className="block text-[9.5px] sm:text-[10px] opacity-60 leading-tight">{chip.interval}</span>
+                      <span className="block text-[9.5px] sm:text-[10px] opacity-70 leading-tight mt-0.5">{chip.interval}</span>
                     </button>
                   );
                 })}
               </div>
 
               <div className="flex items-center justify-between text-[9.5px] sm:text-[10px] font-mono text-white/30 pt-0.5 sm:pt-1 gap-2 overflow-hidden">
-                <span className="min-w-0 truncate">Click rating chip or press 1, 2, 3</span>
-                <span className="shrink-0 whitespace-nowrap">Space to return</span>
+                <span className="min-w-0 truncate">Click rating or press 1, 2, 3, 4</span>
+                <span className="shrink-0 whitespace-nowrap">Space to flip</span>
               </div>
             </div>
           </article>

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { MailEnvelopeIcon, LockKeyIcon, UserPersonIcon, EyeOpenIcon, EyeClosedIcon } from "./OnboardingAuthIcons";
 import { SupabaseAuthAdapter } from "../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { AuthUser } from "../../../application/ports/IAuthService";
+import { trackConversionEvent } from "../../../infrastructure/monitoring/analytics";
 
 export interface OnboardingAuthDirectFormProps {
   mode: "login" | "register";
@@ -85,6 +86,12 @@ export const OnboardingAuthDirectForm: React.FC<OnboardingAuthDirectFormProps> =
 
     if (result.success && result.user) {
       setFailedAttempts(0);
+      if (mode === "register") {
+        trackConversionEvent("sign_up", {
+          method: "email",
+          app: "lingua",
+        });
+      }
       onSuccess(result.user, mode);
     } else {
       const nextFailures = failedAttempts + 1;

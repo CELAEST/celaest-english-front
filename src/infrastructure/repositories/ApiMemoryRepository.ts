@@ -6,6 +6,17 @@ import {
   areCardsDuplicate,
   deduplicateMemoryCards,
 } from "../../features/memory/services/memoryDeduplication";
+import {
+  applyClientSrsReview,
+  isMemoryCardDueNow,
+} from "../../features/memory/services/memorySrsSchedule";
+
+interface SrsLedgerEntry {
+  nextReviewAt: string;
+  mastered: boolean;
+}
+
+type SrsLedger = Record<string, SrsLedgerEntry>;
 
 function getActiveUserId(): string {
   try {
@@ -29,6 +40,58 @@ function getActiveUserId(): string {
 
 function getStorageKey(): string {
   return `lingua_memory_cards_cache_${getActiveUserId()}`;
+}
+
+function getLedgerKey(): string {
+  return `lingua_memory_srs_ledger_${getActiveUserId()}`;
+}
+
+function getSrsLedger(): SrsLedger {
+  if (typeof window === "undefined" || !window.localStorage) return {};
+  try {
+    const raw = localStorage.getItem(getLedgerKey());
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? (parsed as SrsLedger) : {};
+  } catch {
+    return {};
+  }
+}
+
+function updateSrsLedger(cardId: string, entry: SrsLedgerEntry | null): void {
+  if (typeof window === "undefined" || !window.localStorage || !cardId) return;
+  try {
+    const ledger = getSrsLedger();
+    if (entry === null) {
+      delete ledger[cardId];
+    } else {
+      ledger[cardId] = entry;
+    }
+    localStorage.setItem(getLedgerKey(), JSON.stringify(ledger));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function reconcileCardWithLedger(card: MemoryCard, ledger: SrsLedger): MemoryCard {
+  const entry = ledger[card.id];
+  if (!entry) return card;
+  if (entry.mastered) {
+    return {
+      ...card,
+      mastered: true,
+      nextReviewAt: entry.nextReviewAt,
+    };
+  }
+  const serverDue = card.nextReviewAt ? Date.parse(card.nextReviewAt) : 0;
+  const ledgerDue = Date.parse(entry.nextReviewAt);
+  if (!Number.isNaN(ledgerDue) && (Number.isNaN(serverDue) || ledgerDue > serverDue)) {
+    return {
+      ...card,
+      mastered: false,
+      nextReviewAt: entry.nextReviewAt,
+    };
+  }
+  return card;
 }
 
 function getLocalCards(): MemoryCard[] {
@@ -101,76 +164,117 @@ function notifyMemoryUpdated(
 export class ApiMemoryRepository implements IMemoryRepository {
   async getDueCards(category?: string): Promise<MemoryCard[]> {
     const query = category ? `?category=${encodeURIComponent(category)}` : "";
+    const ledger = getSrsLedger();
     try {
       const res = await HttpClient.get<MemoryCard[]>(`/memory/cards${query}`);
-      const serverCards = deduplicateMemoryCards(Array.isArray(res) ? res : []);
-
-      // Merge only local cards that do NOT already exist on the server (semantic check)
-      const localCards = getLocalCards();
-      const unSyncedLocal = localCards.filter(
-        (local) => !serverCards.some((srv) => areCardsDuplicate(srv, local)),
+      const serverCards = deduplicateMemoryCards(Array.isArray(res) ? res : []).map((c) =>
+        reconcileCardWithLedger({ ...c, pendingSync: false }, ledger),
       );
 
-      // Sync any un-synced local cards to server in background if authenticated
+      // Only merge cards created offline (pendingSync / temporary card_* ID), never resurrecting
+      // server-synced cards that were already scheduled into the future, mastered, or deleted.
+      const localCards = getLocalCards();
+      const unSyncedLocal = localCards.filter(
+        (local) =>
+          (local.pendingSync === true || local.id.startsWith("card_")) &&
+          !serverCards.some((srv) => areCardsDuplicate(srv, local)),
+      );
+
+      const syncedReplacements: MemoryCard[] = [];
       if (unSyncedLocal.length > 0 && getActiveUserId() !== "anon") {
-        for (const card of unSyncedLocal) {
-          HttpClient.post("/memory/cards", card).catch(() => {});
+        for (const pendingCard of unSyncedLocal) {
+          try {
+            const uploaded = await HttpClient.post<MemoryCard>("/memory/cards", pendingCard);
+            syncedReplacements.push({ ...uploaded, pendingSync: false });
+          } catch {
+            syncedReplacements.push(pendingCard);
+          }
         }
+      } else {
+        syncedReplacements.push(...unSyncedLocal);
       }
 
-      const merged = deduplicateMemoryCards([...serverCards, ...unSyncedLocal]);
-      saveLocalCards(merged);
+      const mergedAll = deduplicateMemoryCards([...serverCards, ...syncedReplacements]).map((c) =>
+        reconcileCardWithLedger(c, ledger),
+      );
+      saveLocalCards(mergedAll);
 
+      const dueOnly = mergedAll.filter((c) => isMemoryCardDueNow(c));
       if (category) {
-        return merged.filter(
+        return dueOnly.filter(
           (c) => (c.category || "").toUpperCase() === category.toUpperCase(),
         );
       }
-      return merged;
+      return dueOnly;
     } catch (err) {
       logger.warn("ApiMemoryRepository.getDueCards fallback to local cache", err);
-      const localCards = getLocalCards();
+      const dueLocal = getLocalCards()
+        .map((c) => reconcileCardWithLedger(c, ledger))
+        .filter((c) => isMemoryCardDueNow(c));
       if (category) {
-        return localCards.filter(
+        return dueLocal.filter(
           (c) => (c.category || "").toUpperCase() === category.toUpperCase(),
         );
       }
-      return localCards;
+      return dueLocal;
     }
   }
 
   async reviewCard(cardId: string, score: number): Promise<MemoryCard> {
+    const localCards = getLocalCards();
+    const existing = localCards.find((c) => c.id === cardId);
+    const baseCard: MemoryCard = existing ?? {
+      id: cardId,
+      category: "SPEAKING",
+      userSaid: "",
+      betterWay: "",
+      errorWord: "",
+      correctWord: "",
+      grammarExplanation: "",
+      cefrLevel: "B1",
+      intervalDays: 1,
+      repetitions: 0,
+      easeFactor: 2.5,
+    };
+    const expected = applyClientSrsReview(baseCard, score);
+
+    if (score <= 1) {
+      updateSrsLedger(cardId, null);
+    } else {
+      updateSrsLedger(cardId, {
+        nextReviewAt: expected.nextReviewAt ?? new Date().toISOString(),
+        mastered: Boolean(expected.mastered),
+      });
+    }
+
     try {
-      const card = await HttpClient.post<MemoryCard>("/memory/review", { cardId, score });
-      const localCards = getLocalCards();
-      const idx = localCards.findIndex((c) => c.id === cardId);
-      if (idx !== -1) {
-        localCards[idx] = card;
-        saveLocalCards(localCards);
-      }
-      notifyMemoryUpdated(card, "reviewed");
-      return card;
+      const serverCard = await HttpClient.post<MemoryCard>("/memory/review", { cardId, score });
+      const reconciled: MemoryCard = {
+        ...serverCard,
+        pendingSync: false,
+        mastered: Boolean(serverCard.mastered || expected.mastered),
+        nextReviewAt:
+          score <= 1
+            ? expected.nextReviewAt
+            : expected.mastered
+              ? expected.nextReviewAt
+              : serverCard.nextReviewAt && Date.parse(serverCard.nextReviewAt) > Date.now()
+                ? serverCard.nextReviewAt
+                : expected.nextReviewAt,
+      };
+      const updatedLocal =
+        existing !== undefined
+          ? localCards.map((c) => (c.id === cardId ? reconciled : c))
+          : [reconciled, ...localCards];
+      saveLocalCards(updatedLocal);
+      notifyMemoryUpdated(reconciled, "reviewed");
+      return reconciled;
     } catch (err) {
       logger.warn("ApiMemoryRepository.reviewCard fallback to local cache", err);
-      const localCards = getLocalCards();
-      const existing = localCards.find((c) => c.id === cardId);
       if (existing) {
-        const repetitions = (existing.repetitions || 0) + 1;
-        const intervalDays =
-          repetitions === 1
-            ? 1
-            : repetitions === 2
-              ? 6
-              : Math.round((existing.intervalDays || 1) * (existing.easeFactor || 2.5));
-        const updated: MemoryCard = {
-          ...existing,
-          repetitions,
-          intervalDays,
-          nextReviewAt: new Date(Date.now() + intervalDays * 86400000).toISOString(),
-        };
-        saveLocalCards(localCards.map((c) => (c.id === cardId ? updated : c)));
-        notifyMemoryUpdated(updated, "reviewed");
-        return updated;
+        saveLocalCards(localCards.map((c) => (c.id === cardId ? expected : c)));
+        notifyMemoryUpdated(expected, "reviewed");
+        return expected;
       }
       throw err;
     }
@@ -195,30 +299,44 @@ export class ApiMemoryRepository implements IMemoryRepository {
       cefrLevel: card.cefrLevel || "B1",
       audioUrl: card.audioUrl,
       bookmarked: false,
+      mastered: false,
+      pendingSync: true,
       intervalDays: 1,
       repetitions: 0,
       easeFactor: 2.5,
-      nextReviewAt: new Date().toISOString(),
+      nextReviewAt: new Date(Date.now() - 60_000).toISOString(),
       createdAt: new Date().toISOString(),
     };
 
-    // If an identical card already exists in local storage with a server UUID, reuse it
+    // If an identical non-mastered card already exists in local storage with a server UUID, reuse it
     const localCards = getLocalCards();
-    const existing = localCards.find((c) => areCardsDuplicate(c, localCard));
-    if (existing && existing.id && !existing.id.startsWith("card_")) {
+    const ledger = getSrsLedger();
+    const existing = localCards
+      .map((c) => reconcileCardWithLedger(c, ledger))
+      .find((c) => areCardsDuplicate(c, localCard));
+    if (existing && existing.id && !existing.id.startsWith("card_") && !existing.mastered) {
       notifyMemoryUpdated(existing, "created");
       return existing;
     }
 
     try {
       const serverCard = await HttpClient.post<MemoryCard>("/memory/cards", card);
+      updateSrsLedger(serverCard.id, null);
+      const syncedServerCard: MemoryCard = {
+        ...serverCard,
+        mastered: false,
+        pendingSync: false,
+      };
       const currentLocal = getLocalCards();
       const filtered = currentLocal.filter(
-        (c) => c.id !== serverCard.id && c.id !== fallbackId && !areCardsDuplicate(c, serverCard),
+        (c) =>
+          c.id !== syncedServerCard.id &&
+          c.id !== fallbackId &&
+          !areCardsDuplicate(c, syncedServerCard),
       );
-      saveLocalCards(deduplicateMemoryCards([serverCard, ...filtered]));
-      notifyMemoryUpdated(serverCard, "created");
-      return serverCard;
+      saveLocalCards(deduplicateMemoryCards([syncedServerCard, ...filtered]));
+      notifyMemoryUpdated(syncedServerCard, "created");
+      return syncedServerCard;
     } catch (err) {
       logger.warn("ApiMemoryRepository.createCard failed on server, persisting locally to prevent data loss", err);
       const currentLocal = getLocalCards();
@@ -244,7 +362,7 @@ export class ApiMemoryRepository implements IMemoryRepository {
         notifyMemoryUpdated(existing, "bookmarked");
       }
       return res;
-    } catch (err) {
+    } catch {
       const localCards = getLocalCards();
       const existing = localCards.find((c) => c.id === cardId);
       const nextBookmark = existing ? !existing.bookmarked : true;
@@ -269,6 +387,7 @@ export class ApiMemoryRepository implements IMemoryRepository {
     }
     const localCards = getLocalCards();
     saveLocalCards(localCards.filter((c) => c.id !== cardId));
+    updateSrsLedger(cardId, null);
     notifyMemoryUpdated({ id: cardId } as MemoryCard, "deleted");
     return { cardId, deleted: true };
   }

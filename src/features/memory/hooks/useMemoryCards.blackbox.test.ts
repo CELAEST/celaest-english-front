@@ -130,6 +130,11 @@ describe("Memory Blackbox — Serena Vault real (no mocks)", () => {
 
     const reviewed = await apiMemoryRepository.reviewCard(realCardId, 5);
     expect(reviewed).toBeDefined();
+    expect(reviewed.mastered).toBe(true);
+
+    // After EASY (score=5), card must NOT appear in getDueCards anymore ("no mostrar más")
+    const afterEasy = await apiMemoryRepository.getDueCards("SPEAKING");
+    expect(afterEasy.some((c) => c.id === realCardId)).toBe(false);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const bm1: any = await apiMemoryRepository.toggleBookmark(realCardId);
@@ -202,5 +207,62 @@ describe("Memory Blackbox — Serena Vault real (no mocks)", () => {
     } catch (e: any) {
       expect(e.message || e).toBeTruthy();
     }
+  }, 30000);
+
+  it("4-Button SRS Real DB Lifecycle: AGAIN (<1m) stays due, HARD (12h) & GOOD (1d) schedule ahead, EASY never shows again", async () => {
+    const ok = await backendAlive();
+    expect(ok, "backend 8080 debe estar vivo").toBe(true);
+    freshUser();
+
+    const cAgain = await apiMemoryRepository.createCard({
+      category: "SPEAKING",
+      userSaid: "She go every day",
+      betterWay: "She goes every day",
+      errorWord: "go",
+      correctWord: "goes",
+      grammarExplanation: "3rd person singular -es",
+      cefrLevel: "A1",
+    });
+    const cHard = await apiMemoryRepository.createCard({
+      category: "SPEAKING",
+      userSaid: "He don't listen",
+      betterWay: "He doesn't listen",
+      errorWord: "don't",
+      correctWord: "doesn't",
+      grammarExplanation: "Use doesn't with he/she/it",
+      cefrLevel: "A1",
+    });
+    const cGood = await apiMemoryRepository.createCard({
+      category: "SPEAKING",
+      userSaid: "We was ready",
+      betterWay: "We were ready",
+      errorWord: "was",
+      correctWord: "were",
+      grammarExplanation: "Use were with we/you/they",
+      cefrLevel: "A2",
+    });
+    const cEasy = await apiMemoryRepository.createCard({
+      category: "SPEAKING",
+      userSaid: "Is very clear",
+      betterWay: "It is very clear",
+      errorWord: "Is",
+      correctWord: "It is",
+      grammarExplanation: "Mandatory subject pronoun It",
+      cefrLevel: "A1",
+    });
+
+    await apiMemoryRepository.reviewCard(cAgain.id, 1); // AGAIN (<1m)
+    await apiMemoryRepository.reviewCard(cHard.id, 2);  // HARD (12h)
+    await apiMemoryRepository.reviewCard(cGood.id, 3);  // GOOD (1d)
+    const easyUpdated = await apiMemoryRepository.reviewCard(cEasy.id, 5); // EASY (No mostrar)
+    expect(easyUpdated.mastered).toBe(true);
+
+    const dueNow = await apiMemoryRepository.getDueCards("SPEAKING");
+    const dueIds = dueNow.map((c) => c.id);
+
+    expect(dueIds).toContain(cAgain.id);
+    expect(dueIds).not.toContain(cHard.id);
+    expect(dueIds).not.toContain(cGood.id);
+    expect(dueIds).not.toContain(cEasy.id);
   }, 30000);
 });

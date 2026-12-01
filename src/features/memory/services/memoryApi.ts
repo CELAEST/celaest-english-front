@@ -11,9 +11,11 @@ export interface MemoryCard {
   cefrLevel: string;
   audioUrl: string;
   bookmarked: boolean;
+  mastered?: boolean;
   intervalDays: number;
   repetitions: number;
   easeFactor: number;
+  nextReviewAt?: string;
 }
 
 export const memoryApi = {

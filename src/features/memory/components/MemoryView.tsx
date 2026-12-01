@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { MemoryHeader } from "./MemoryHeader";
 import { MemoryFilterTabs } from "./MemoryFilterTabs";
 import { MemoryCardCarousel } from "./MemoryCardCarousel";
@@ -10,6 +10,7 @@ import { useMemoryCards } from "../hooks/useMemoryCards";
 import { apiMemoryRepository } from "../../../infrastructure/repositories/ApiMemoryRepository";
 import { MemoryCard } from "../../../domain/entities/MemoryCard";
 import { deduplicateMemoryCards } from "../services/memoryDeduplication";
+import { isMemoryCardDueNow } from "../services/memorySrsSchedule";
 import { MemorySkeleton } from "./MemorySkeleton";
 import { ErrorBoundary } from "../../../shared/components/ErrorBoundary";
 import { logger } from "../../../shared/utils/logger";
@@ -37,12 +38,27 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     return 0;
   };
 
-  const [activeTab, setActiveTab] = useState(() => getInitialTabIndex(initialCategory));
+  const [manualTab, setManualTab] = useState<number | null>(() =>
+    initialCategory ? getInitialTabIndex(initialCategory) : null,
+  );
+  const [prevInitialCategory, setPrevInitialCategory] = useState(initialCategory);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [reviewedSessionCount, setReviewedSessionCount] = useState(0);
   const [isSessionCompleted, setIsSessionCompleted] = useState(false);
   const [slideDirection, setSlideDirection] = useState<number>(1);
+  const [graduatedIds, setGraduatedIds] = useState<Record<string, true>>({});
+  const [againOrder, setAgainOrder] = useState<Record<string, number>>({});
+  const againSeqRef = useRef(0);
+  const reviewingCardRef = useRef<string | null>(null);
+
+  if (initialCategory !== prevInitialCategory) {
+    setPrevInitialCategory(initialCategory);
+    if (initialCategory) {
+      setManualTab(getInitialTabIndex(initialCategory));
+      setSelectedIdx(0);
+    }
+  }
 
   const { cards = [], isLoading, reviewCard, deleteCard, refetch } = useMemoryCards();
 
@@ -53,7 +69,24 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     }
   }, [isActive, refetch]);
 
-  const currentCategory = CATEGORIES[activeTab] || "SPEAKING";
+  // If user explicitly saves a card again in Reading/Speaking/Writing, allow it back into the active deck
+  useEffect(() => {
+    const onMemoryEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ card?: { id?: string }; action?: string }>).detail;
+      if (detail?.action === "created" && detail.card?.id) {
+        const createdId = detail.card.id;
+        setGraduatedIds((prev) => {
+          if (!prev[createdId]) return prev;
+          const next = { ...prev };
+          delete next[createdId];
+          return next;
+        });
+        setIsSessionCompleted(false);
+      }
+    };
+    window.addEventListener("celaest:memory-updated", onMemoryEvent);
+    return () => window.removeEventListener("celaest:memory-updated", onMemoryEvent);
+  }, []);
 
   const normalizeCategory = (cat?: string): string => {
     const upper = (cat || "").toUpperCase().trim();
@@ -64,15 +97,12 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     return upper || "SPEAKING";
   };
 
-  const rawCards = Array.isArray(cards) ? cards : [];
-  const cardList = useMemo(() => deduplicateMemoryCards(rawCards), [rawCards]);
-
-  // Filter real cards by category (memoized: only recomputed when the card list
-  // or the active category changes, not on every keystroke/flip).
-  const filteredCards = useMemo(
-    () => cardList.filter((c) => normalizeCategory(c?.category) === currentCategory),
-    [cardList, currentCategory],
-  );
+  const cardList = useMemo(() => {
+    const rawCards = Array.isArray(cards) ? cards : [];
+    return deduplicateMemoryCards(rawCards).filter(
+      (c) => !graduatedIds[c.id] && isMemoryCardDueNow(c),
+    );
+  }, [cards, graduatedIds]);
 
   const { speakingCount, readingCount, writingCount } = useMemo(() => {
     let speaking = 0;
@@ -87,6 +117,26 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     return { speakingCount: speaking, readingCount: reading, writingCount: writing };
   }, [cardList]);
 
+  // Intelligent initial auto-tab derivation without cascading useEffect setState
+  const activeTab =
+    manualTab !== null
+      ? manualTab
+      : speakingCount > 0
+        ? 0
+        : readingCount > 0
+          ? 1
+          : writingCount > 0
+            ? 2
+            : 0;
+
+  const currentCategory = CATEGORIES[activeTab] || "SPEAKING";
+
+  // Filter real due cards by category and rotate AGAIN (<1m) cards to the back of the queue
+  const filteredCards = useMemo(() => {
+    const inCategory = cardList.filter((c) => normalizeCategory(c?.category) === currentCategory);
+    return [...inCategory].sort((a, b) => (againOrder[a.id] ?? 0) - (againOrder[b.id] ?? 0));
+  }, [cardList, currentCategory, againOrder]);
+
   const totalCards = filteredCards.length;
   const safeActiveIndex = Math.min(selectedIdx, Math.max(0, totalCards - 1));
   const activeCard: MemoryCard | undefined = filteredCards[safeActiveIndex];
@@ -99,31 +149,6 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     [activeTab, speakingCount, readingCount, writingCount],
   );
 
-  const hasAutoSelectedTabRef = useRef(false);
-
-  // Intelligent auto-tab selection: If the current tab has 0 cards but another category has cards on initial load,
-  // automatically transition to the category where the user actually has curated cards.
-  useEffect(() => {
-    if (isLoading || cardList.length === 0 || hasAutoSelectedTabRef.current) return;
-
-    const currentCount =
-      activeTab === 0 ? speakingCount : activeTab === 1 ? readingCount : writingCount;
-
-    if (currentCount === 0) {
-      if (readingCount > 0) {
-        setActiveTab(1);
-        setSelectedIdx(0);
-      } else if (writingCount > 0) {
-        setActiveTab(2);
-        setSelectedIdx(0);
-      } else if (speakingCount > 0) {
-        setActiveTab(0);
-        setSelectedIdx(0);
-      }
-      hasAutoSelectedTabRef.current = true;
-    }
-  }, [isLoading, cardList.length, activeTab, speakingCount, readingCount, writingCount]);
-
   // Stable callbacks so memoized children (carousel, flashcard, filter tabs)
   // don't re-render on unrelated parent state changes (e.g. flip, hover).
   const onFlip = useCallback(() => setIsFlipped((prev) => !prev), []);
@@ -131,24 +156,6 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
     (cardId: string) => apiMemoryRepository.toggleBookmark(cardId),
     [],
   );
-  // Set initial category tab if passed via props
-  useEffect(() => {
-    if (!initialCategory) return;
-    const upper = initialCategory.toUpperCase().trim();
-    if (upper === "SPEAKING" || upper === "INTERVIEW" || upper === "CONVERSATION") {
-      setActiveTab(0);
-      setSelectedIdx(0);
-      hasAutoSelectedTabRef.current = true;
-    } else if (upper === "READING") {
-      setActiveTab(1);
-      setSelectedIdx(0);
-      hasAutoSelectedTabRef.current = true;
-    } else if (upper === "WRITING") {
-      setActiveTab(2);
-      setSelectedIdx(0);
-      hasAutoSelectedTabRef.current = true;
-    }
-  }, [initialCategory]);
 
   // Contextual routing: Speaking -> interview, Reading -> reading, Writing -> writing
   const handleStartPractice = useCallback(() => {
@@ -168,8 +175,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
   }, [currentCategory, onNavigate, onBackToWorkspace]);
 
   const handleTabSwitch = useCallback((idx: number) => {
-    hasAutoSelectedTabRef.current = true;
-    setActiveTab(idx);
+    setManualTab(idx);
     setSelectedIdx(0);
     setSlideDirection(1);
     setIsFlipped(false);
@@ -208,27 +214,53 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
 
   const handleReviewScore = useCallback(
     async (score: number) => {
-      if (!activeCard) return;
+      if (!activeCard || reviewingCardRef.current === activeCard.id) return;
+      const targetId = activeCard.id;
+      reviewingCardRef.current = targetId;
+      setManualTab(activeTab);
+
+      const staysInSession = score <= 1; // AGAIN (<1m) repeats at end of active deck; HARD/GOOD/EASY graduate
+      setSlideDirection(1);
+      setIsFlipped(false);
+
+      if (staysInSession) {
+        againSeqRef.current += 1;
+        const seq = againSeqRef.current;
+        setAgainOrder((prev) => ({ ...prev, [targetId]: seq }));
+        if (totalCards > 1 && safeActiveIndex >= totalCards - 1) {
+          setSelectedIdx(0);
+        } else {
+          setSelectedIdx(safeActiveIndex);
+        }
+      } else {
+        const remainingAfter = totalCards - 1;
+        setGraduatedIds((prev) => ({ ...prev, [targetId]: true }));
+        setReviewedSessionCount((prev) => prev + 1);
+
+        if (remainingAfter <= 0) {
+          setIsSessionCompleted(true);
+          setSelectedIdx(0);
+        } else if (safeActiveIndex >= remainingAfter) {
+          setSelectedIdx(0);
+        } else {
+          setSelectedIdx(safeActiveIndex);
+        }
+      }
 
       try {
-        await reviewCard(activeCard.id, score);
+        await reviewCard(targetId, score);
       } catch (err) {
         logger.warn("Failed to update SRS review score:", err);
-      }
-
-      setReviewedSessionCount((prev) => prev + 1);
-
-      // If this was the last card in the deck or user reviewed all cards in this category
-      if (selectedIdx >= totalCards - 1 || totalCards <= 1) {
-        setIsSessionCompleted(true);
-      } else {
-        handleNextCard();
+      } finally {
+        if (reviewingCardRef.current === targetId) {
+          reviewingCardRef.current = null;
+        }
       }
     },
-    [activeCard, reviewCard, selectedIdx, totalCards, handleNextCard],
+    [activeCard, activeTab, reviewCard, safeActiveIndex, totalCards],
   );
 
-  // Global Keyboard Shortcuts (Space to flip, 1, 2, 3 to rate, Left/Right to navigate, Esc to exit)
+  // Global Keyboard Shortcuts (Space to flip, 1/2/3/4 to rate Again/Hard/Good/Easy, Left/Right to navigate, Esc to exit)
   useEffect(() => {
     if (!isActive) return;
 
@@ -248,13 +280,16 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
           setIsFlipped((prev) => !prev);
         } else if (e.key === "1") {
           e.preventDefault();
-          handleReviewScore(1);
+          void handleReviewScore(1);
         } else if (e.key === "2") {
           e.preventDefault();
-          handleReviewScore(3);
+          void handleReviewScore(2);
         } else if (e.key === "3") {
           e.preventDefault();
-          handleReviewScore(5);
+          void handleReviewScore(3);
+        } else if (e.key === "4") {
+          e.preventDefault();
+          void handleReviewScore(5);
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
           handleNextCard();
@@ -300,7 +335,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute top-[35%] left-[30%] w-[320px] sm:w-[500px] h-[260px] sm:h-[400px] z-0 blur-[36px] sm:blur-[80px]"
         style={{
-          background: "radial-gradient(ellipse at center, rgba(112, 72, 232, 0.12), transparent 70%)",
+          background:
+            "radial-gradient(ellipse at center, rgba(112, 72, 232, 0.12), transparent 70%)",
         }}
       />
       {/* Emerald accent — bottom-right, subtle warmth */}
@@ -308,7 +344,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute bottom-[10%] right-[15%] w-[280px] sm:w-[420px] h-[220px] sm:h-[350px] z-0 blur-[36px] sm:blur-[90px]"
         style={{
-          background: "radial-gradient(ellipse at center, rgba(52, 211, 153, 0.07), transparent 70%)",
+          background:
+            "radial-gradient(ellipse at center, rgba(52, 211, 153, 0.07), transparent 70%)",
         }}
       />
       {/* Indigo whisper — top-right, secondary depth layer (hidden on mobile to prevent GPU fill-rate throttling) */}
@@ -316,7 +353,8 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute -top-[5%] right-[25%] w-[380px] h-[300px] z-0 hidden sm:block blur-[70px]"
         style={{
-          background: "radial-gradient(ellipse at center, rgba(162, 127, 243, 0.09), transparent 70%)",
+          background:
+            "radial-gradient(ellipse at center, rgba(162, 127, 243, 0.09), transparent 70%)",
         }}
       />
       {/* Warm crimson hint — bottom-left, very faint for tonal richness (hidden on mobile to save GPU cycles) */}
@@ -324,14 +362,18 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute bottom-[20%] left-[10%] w-[300px] h-[250px] z-0 hidden sm:block blur-[80px]"
         style={{
-          background: "radial-gradient(ellipse at center, rgba(248, 113, 113, 0.05), transparent 70%)",
+          background:
+            "radial-gradient(ellipse at center, rgba(248, 113, 113, 0.05), transparent 70%)",
         }}
       />
 
       {/* Root Background Glowing Memory Sphere — Visible only on sm+ screens to preserve mobile layout */}
       {!isSessionCompleted && (
         <div className="pointer-events-none absolute right-4 sm:right-6 md:right-8 lg:right-12 xl:right-16 top-1 sm:top-2 w-[120px] sm:w-[140px] md:w-[160px] lg:w-[180px] h-[120px] sm:h-[140px] md:h-[160px] lg:h-[180px] z-0 opacity-90 rounded-full overflow-hidden hidden sm:block">
-          <VideoOrb isActive={isActive} className="h-full w-full object-contain scale-110 pointer-events-none mix-blend-screen" />
+          <VideoOrb
+            isActive={isActive}
+            className="h-full w-full object-contain scale-110 pointer-events-none mix-blend-screen"
+          />
         </div>
       )}
 
@@ -363,105 +405,108 @@ export const MemoryView: React.FC<MemoryViewProps> = ({
           />
         </div>
 
-        {/* Content Deck Area with AnimatePresence & luxury entrance animation */}
+        {/* Content Deck Area — avoids outer AnimatePresence mode="wait" deadlock with carousel's nested AnimatePresence */}
         <div className="relative flex-1 min-h-0 flex flex-col w-full overflow-visible">
-          <AnimatePresence mode="wait">
-            {isSessionCompleted ? (
-              <motion.div
-                key="completed"
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-                className="flex-1 min-h-0 flex items-center justify-center"
-              >
-                <MemoryCompletionView
-                  reviewedCount={reviewedSessionCount || totalCards}
-                  category={currentCategory}
-                  onRestart={() => {
-                    setIsSessionCompleted(false);
-                    setSelectedIdx(0);
-                    setIsFlipped(false);
-                  }}
-                  onReturnToOverview={() => {
-                    setIsSessionCompleted(false);
-                    setSelectedIdx(0);
-                    setIsFlipped(false);
-                    if (hasAnyCardsInOtherTabs) {
-                      handleSwitchToAvailableCategory();
-                    }
-                  }}
-                />
-              </motion.div>
-            ) : isLoading && totalCards === 0 ? (
-              <motion.div
-                key="loading-skeleton"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="flex-1 min-h-0 flex items-center justify-center w-full"
-              >
-                <MemorySkeleton embedded />
-              </motion.div>
-            ) : totalCards === 0 ? (
-              <motion.div
-                key={`empty-${activeTab}`}
-                initial={{ opacity: 0, y: 12, scale: 0.99 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -12, scale: 0.99 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                className="relative flex-1 min-h-0 flex flex-col w-full"
-              >
-                <MemoryEmptyState
-                  category={currentCategory}
-                  hasOtherCards={hasAnyCardsInOtherTabs}
-                  onSwitchCategory={handleSwitchToAvailableCategory}
-                  onStartPractice={handleStartPractice}
-                  hideHeader={true}
-                  isActive={isActive}
-                />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="deck-container"
-                initial={{ opacity: 0, y: 8, scale: 0.99 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -8, scale: 0.99 }}
-                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                className="flex-1 min-h-0 flex items-center justify-center my-auto py-2 sm:py-3 pb-2 lg:pb-4 overflow-hidden"
-              >
-                <ErrorBoundary
-                  fallback={
-                    <div className="flex flex-col items-center justify-center p-6 text-center text-white/60 space-y-2">
-                      <p className="text-sm">Reiniciando tarjeta de memoria...</p>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIdx(0)}
-                        className="text-xs text-[#A27FF3] hover:underline cursor-pointer"
-                      >
-                        Reintentar mazo
-                      </button>
-                    </div>
+          {isSessionCompleted ? (
+            <motion.div
+              key="completed"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+              className="flex-1 min-h-0 flex items-center justify-center"
+            >
+              <MemoryCompletionView
+                reviewedCount={reviewedSessionCount || 1}
+                category={currentCategory}
+                onRestart={
+                  totalCards > 0
+                    ? () => {
+                        setIsSessionCompleted(false);
+                        setSelectedIdx(0);
+                        setIsFlipped(false);
+                      }
+                    : undefined
+                }
+                onReturnToOverview={() => {
+                  setIsSessionCompleted(false);
+                  setReviewedSessionCount(0);
+                  setSelectedIdx(0);
+                  setIsFlipped(false);
+                  if (hasAnyCardsInOtherTabs) {
+                    handleSwitchToAvailableCategory();
                   }
-                >
-                  <MemoryCardCarousel
-                    cards={filteredCards}
-                    activeIndex={safeActiveIndex}
-                    isFlipped={isFlipped}
-                    onFlip={onFlip}
-                    onPrev={handlePrevCard}
-                    onNext={handleNextCard}
-                    onBookmark={onBookmark}
-                    onDelete={handleDeleteCard}
-                    onReviewScore={handleReviewScore}
-                    direction={slideDirection}
-                    onSelectIndex={handleSelectCard}
-                  />
-                </ErrorBoundary>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                }}
+              />
+            </motion.div>
+          ) : isLoading && totalCards === 0 ? (
+            <motion.div
+              key="loading-skeleton"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="flex-1 min-h-0 flex items-center justify-center w-full"
+            >
+              <MemorySkeleton embedded />
+            </motion.div>
+          ) : totalCards === 0 ? (
+            <motion.div
+              key={`empty-${activeTab}`}
+              initial={{ opacity: 0, y: 12, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -12, scale: 0.99 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="relative flex-1 min-h-0 flex flex-col w-full"
+            >
+              <MemoryEmptyState
+                category={currentCategory}
+                hasOtherCards={hasAnyCardsInOtherTabs}
+                onSwitchCategory={handleSwitchToAvailableCategory}
+                onStartPractice={handleStartPractice}
+                hideHeader={true}
+                isActive={isActive}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="deck-container"
+              initial={{ opacity: 0, y: 8, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="flex-1 min-h-0 flex items-center justify-center my-auto py-2 sm:py-3 pb-2 lg:pb-4 overflow-hidden"
+            >
+              <ErrorBoundary
+                fallback={
+                  <div className="flex flex-col items-center justify-center p-6 text-center text-white/60 space-y-2">
+                    <p className="text-sm">Reiniciando tarjeta de memoria...</p>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIdx(0)}
+                      className="text-xs text-[#A27FF3] hover:underline cursor-pointer"
+                    >
+                      Reintentar mazo
+                    </button>
+                  </div>
+                }
+              >
+                <MemoryCardCarousel
+                  cards={filteredCards}
+                  activeIndex={safeActiveIndex}
+                  isFlipped={isFlipped}
+                  onFlip={onFlip}
+                  onPrev={handlePrevCard}
+                  onNext={handleNextCard}
+                  onBookmark={onBookmark}
+                  onDelete={handleDeleteCard}
+                  onReviewScore={handleReviewScore}
+                  direction={slideDirection}
+                  onSelectIndex={handleSelectCard}
+                />
+              </ErrorBoundary>
+            </motion.div>
+          )}
         </div>
       </motion.main>
     </div>

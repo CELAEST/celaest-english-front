@@ -15,6 +15,8 @@ export interface MemoryCard {
   cefrLevel: string;
   audioUrl?: string | undefined;
   bookmarked?: boolean | undefined;
+  mastered?: boolean | undefined;
+  pendingSync?: boolean | undefined;
   intervalDays?: number | undefined;
   repetitions?: number | undefined;
   easeFactor?: number | undefined;

@@ -7,7 +7,11 @@ import { PathwayStudioView } from "../PathwayStudioView";
 describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified Mobile)", () => {
   beforeEach(() => {
     localStorage.clear();
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1280 });
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    });
   });
 
   it("mounts Professor stage in 0ms on Desktop under React.StrictMode and enforces voice policy before Bridge", async () => {
@@ -26,7 +30,10 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
 
     expect(screen.queryByTestId("pathway-skeleton")).not.toBeInTheDocument();
     expect(screen.getByTestId("professor-3d-stage")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /1\. La Regla/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /1\. La Regla/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Practicar con el Profesor/i }));
     expect(screen.getByTestId("pathway-assembly-zone")).toBeInTheDocument();
@@ -35,7 +42,9 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
       fireEvent.click(screen.getByRole("button", { name: token }));
     }
 
-    const continueToVoiceBtn = await screen.findByRole("button", { name: /Decírsela al Profesor/i });
+    const continueToVoiceBtn = await screen.findByRole("button", {
+      name: /Decírsela al Profesor/i,
+    });
     fireEvent.click(continueToVoiceBtn);
 
     // Sentence continuity: Step 3 matches Step 2 ("I learn English today.")
@@ -47,12 +56,18 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
     // Attempting mic in headless environment without hardware unlocks silent fallback
     fireEvent.click(screen.getByRole("button", { name: /Hablarle al Profesor/i }));
 
-    const silentBtn = await screen.findByRole("button", { name: /Modo silencioso/i }, { timeout: 12000 });
+    const silentBtn = await screen.findByRole(
+      "button",
+      { name: /Modo silencioso/i },
+      { timeout: 12000 },
+    );
     fireEvent.click(silentBtn);
 
     // El cartel de "base conquistada" ya no se muestra: esperamos la senal real del flujo.
     const bridgeBtn = await screen.findByRole("button", { name: /Ir a practicarlo en Reading/i });
-    expect(screen.queryByText(/Base conquistada y guardada en tu progreso/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Base conquistada y guardada en tu progreso/i),
+    ).not.toBeInTheDocument();
     fireEvent.click(bridgeBtn);
     expect(onNavigateModule).toHaveBeenCalledWith("reading");
   });
@@ -99,7 +114,10 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
     );
 
     expect(screen.getByTestId("professor-3d-stage")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /1\. Regla/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /1\. Regla/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
     expect(screen.getByTestId("live-formula-scene")).toBeInTheDocument();
 
     // Switch to live Trap surgery scene
@@ -132,11 +150,20 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
 
   it("renders obsidian mute toggle in Liam corner on Desktop & Mobile and mutes in-place without pausing flow", async () => {
     localStorage.setItem("celaest:tutor:software_explained:v2", "1");
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1280 });
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    });
     window.dispatchEvent(new Event("resize"));
 
     const stopSpy = vi.spyOn(SpeechSynthesisService, "stop");
-    const createdAudios: Array<{ muted: boolean; volume: number; onended: (() => void) | null; play: ReturnType<typeof vi.fn> }> = [];
+    const createdAudios: Array<{
+      muted: boolean;
+      volume: number;
+      onended: (() => void) | null;
+      play: ReturnType<typeof vi.fn>;
+    }> = [];
     const OriginalAudio = globalThis.Audio;
     globalThis.Audio = vi.fn().mockImplementation(() => {
       const mockAudio: any = {
@@ -168,7 +195,10 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
       fireEvent.click(desktopMuteBtn);
       expect(SpeechSynthesisService.isMuted()).toBe(true);
       expect(stopSpy).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: /Activar voz de Liam/i })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: /Activar voz de Liam/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
 
       // While muted, speak() STILL executes audio silently (muted=true, volume=0) so lecture flow & timing never pause
       const onEnd = vi.fn();
@@ -189,10 +219,16 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
       unmount();
 
       // Verify Mobile corner button also renders synced mute state cleanly
-      Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 390 });
+      Object.defineProperty(window, "innerWidth", {
+        writable: true,
+        configurable: true,
+        value: 390,
+      });
       window.dispatchEvent(new Event("resize"));
       SpeechSynthesisService.setMuted(true);
-      render(<PathwayStudioView roleName="Physician" userLevel="A1" learningGoal="Clinical English" />);
+      render(
+        <PathwayStudioView roleName="Physician" userLevel="A1" learningGoal="Clinical English" />,
+      );
       const mobileMuteBtn = screen.getByRole("button", { name: /Activar voz de Liam/i });
       expect(mobileMuteBtn).toHaveAttribute("aria-pressed", "true");
       fireEvent.click(mobileMuteBtn);
@@ -205,16 +241,25 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
   });
 
   it("shows Mentor Liam orientation without FORMULA flash on first load and waits on 'Comenzar Clase' when intro already seen", async () => {
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1280 });
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    });
     window.dispatchEvent(new Event("resize"));
 
     // 1. Fresh entry: ORIENTATION card appears with Liam welcome copy (no FORMULA headline leak)
-    const speakSpy = vi.spyOn(SpeechSynthesisService, "speak").mockImplementation(() => Promise.resolve());
+    const speakSpy = vi
+      .spyOn(SpeechSynthesisService, "speak")
+      .mockImplementation(() => Promise.resolve());
     const { unmount } = render(
       <PathwayStudioView roleName="Engineer" userLevel="A1" learningGoal="Fluency" />,
     );
     expect(screen.getByText(/¡Hola! Soy Liam, tu mentor/i)).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /1 Fórmula/i })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: /1 Fórmula/i })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
     unmount();
 
     // 2. Returning entry: stays completely silent on mount until clicking "Comenzar Clase"
@@ -234,7 +279,11 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
 
   it("opens Guía dynamically (Estructura -> Alfabeto Fonético) during intro_guide, closes it afterward without stopping speech, then starts class after intro_method", async () => {
     vi.useFakeTimers();
-    Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1280 });
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 1280,
+    });
     window.dispatchEvent(new Event("resize"));
     localStorage.clear();
 
@@ -243,7 +292,9 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
       speakQueue.push({ text, onEnd: opts?.onEnd });
       return Promise.resolve();
     });
-    vi.spyOn(SpeechSynthesisService, "prefetch").mockImplementation(() => Promise.resolve({} as any));
+    vi.spyOn(SpeechSynthesisService, "prefetch").mockImplementation(() =>
+      Promise.resolve({} as any),
+    );
     const stopSpy = vi.spyOn(SpeechSynthesisService, "stop").mockImplementation(() => {});
 
     const { unmount } = render(
@@ -271,15 +322,24 @@ describe("PathwayStudioView — 1-on-1 Professor Live Class (Desktop & Unified M
     });
     expect(speakQueue.length).toBe(3);
     expect(speakQueue[2]!.text).toContain("guía de estudio");
-    expect(screen.getByRole("tab", { name: /^Estructura$/i })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: /^Alfabeto Fonético$/i })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: /^Estructura$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("tab", { name: /^Alfabeto Fonético$/i })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
     expect(stopSpy).not.toHaveBeenCalled();
 
     // 4. At ~5.5s during intro_guide: switches dynamically to Alfabeto Fonético
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5600);
     });
-    expect(screen.getByRole("tab", { name: /^Alfabeto Fonético$/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /^Alfabeto Fonético$/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
 
     // 5. End of intro_guide: closes Guide cleanly and proceeds to Seg 3 (intro_method) WITHOUT global SpeechSynthesisService.stop()
     await act(async () => {

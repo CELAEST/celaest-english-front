@@ -1,47 +1,50 @@
 import React, { useEffect, useState } from "react";
 import { BookOpen } from "lucide-react";
 import { AppModal } from "../../../../design-system/components/Modal/AppModal";
-import { ENGLISH_ANATOMY_PILLARS } from "../../data/englishAnatomyData";
+import {
+  CEFR_LEVEL_GUIDES,
+  normalizeCefrGuideLevel,
+  type CefrGuideLevelCode,
+} from "../../data/cefrLevelGuideData";
 import { SpeechSynthesisService } from "../../../conversation/services/speechSynthesisService";
 import { PhoneticAudioService } from "../../services/PhoneticAudioService";
+import { AnatomyBlocksSubView } from "./AnatomyBlocksSubView";
 import { GuideHeaderTitle, GuideSection } from "./GuideHeaderTitle";
-import { AnatomyMissionBanner } from "./AnatomyMissionBanner";
-import { AnatomyProgressHeader } from "./AnatomyProgressHeader";
-import { AnatomyIndexList } from "./AnatomyIndexList";
-import { AnatomyPillarSection } from "./AnatomyPillarSection";
-import { AnatomyUniversalFormula } from "./AnatomyUniversalFormula";
-import { AnatomyRoadmapFooter } from "./AnatomyRoadmapFooter";
+import { LevelGuideToolbar, type StructureSubView } from "./LevelGuideToolbar";
+import { LevelMasteryGuideView } from "./LevelMasteryGuideView";
 import { PhoneticsGuideView } from "./PhoneticsGuideView";
 
 export interface PathwayAnatomyModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialPillarId?: string;
-  initialSection?: GuideSection;
+  cefrLevel?: string | undefined;
+  initialPillarId?: string | undefined;
+  initialSection?: GuideSection | undefined;
 }
 
 export const PathwayAnatomyModal: React.FC<PathwayAnatomyModalProps> = ({
   isOpen,
   onClose,
-  initialPillarId = "subjects",
+  cefrLevel = "A1",
+  initialPillarId,
   initialSection = "structure",
 }) => {
-  const [section, setSection] = useState<GuideSection>(initialSection);
-  const [activePillarId, setActivePillarId] = useState(initialPillarId);
+  const studentLevel = normalizeCefrGuideLevel(cefrLevel);
+  const [overrideSection, setOverrideSection] = useState<GuideSection | null>(null);
+  const [overrideLevel, setOverrideLevel] = useState<CefrGuideLevelCode | null>(null);
+  const [subView, setSubView] = useState<StructureSubView>(initialPillarId ? "blocks" : "level");
+  const [activePillarId, setActivePillarId] = useState(initialPillarId || "subjects");
   const [isIndexOpen, setIsIndexOpen] = useState(false);
   const [speakingText, setSpeakingText] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      setSection(initialSection);
-    } else {
-      PhoneticAudioService.stopLocalOnly();
-      setSpeakingText(null);
-    }
-  }, [isOpen, initialSection]);
+  const section = overrideSection ?? initialSection;
+  const selectedLevel = overrideLevel ?? studentLevel;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      PhoneticAudioService.stopLocalOnly();
+      return;
+    }
     return SpeechSynthesisService.subscribePlaybackState((playing) => {
       if (!playing) setSpeakingText(null);
     });
@@ -54,23 +57,17 @@ export const PathwayAnatomyModal: React.FC<PathwayAnatomyModalProps> = ({
     [],
   );
 
-  const activePillar =
-    ENGLISH_ANATOMY_PILLARS.find((p) => p.id === activePillarId) || ENGLISH_ANATOMY_PILLARS[0]!;
-
-  const goToPillar = (pillarId: string) => {
-    setActivePillarId(pillarId);
-    setIsIndexOpen(false);
-  };
-
   const handleSelectSection = (nextSection: GuideSection) => {
     PhoneticAudioService.stopLocalOnly();
     setSpeakingText(null);
-    setSection(nextSection);
+    setOverrideSection(nextSection);
   };
 
   const handleClose = () => {
     PhoneticAudioService.stopLocalOnly();
     setSpeakingText(null);
+    setOverrideSection(null);
+    setOverrideLevel(null);
     onClose();
   };
 
@@ -87,9 +84,11 @@ export const PathwayAnatomyModal: React.FC<PathwayAnatomyModalProps> = ({
   };
 
   const subtitle =
-    section === "structure"
-      ? "Paso a paso, de lo más fácil a lo más completo (14 bloques)"
-      : "Sonidos y articulación nativa explicados como un pro (44 fonemas)";
+    section === "phonetics"
+      ? "Sonidos y articulación nativa explicados como un pro (44 fonemas)"
+      : subView === "level"
+        ? `Guía práctica ${selectedLevel}: estructuras esenciales, ejemplos con audio y errores a evitar`
+        : "Paso a paso, de lo más fácil a lo más completo (14 bloques)";
 
   return (
     <AppModal
@@ -103,34 +102,31 @@ export const PathwayAnatomyModal: React.FC<PathwayAnatomyModalProps> = ({
     >
       {section === "structure" ? (
         <div key="guide-structure" className="space-y-4 animate-[fadeIn_0.22s_ease-out_both]">
-          <AnatomyMissionBanner />
-          <AnatomyProgressHeader
-            activePillar={activePillar}
-            isIndexOpen={isIndexOpen}
-            onToggleIndex={() => setIsIndexOpen((v) => !v)}
+          <LevelGuideToolbar
+            selectedLevel={selectedLevel}
+            studentLevel={studentLevel}
+            subView={subView}
+            onSelectLevel={setOverrideLevel}
+            onChangeSubView={setSubView}
           />
-          {isIndexOpen ? (
-            <AnatomyIndexList activePillarId={activePillar.id} onSelectPillar={goToPillar} />
+          {subView === "level" ? (
+            <LevelMasteryGuideView
+              guide={CEFR_LEVEL_GUIDES[selectedLevel]}
+              speakingText={speakingText}
+              onPlayAudio={handlePlayAudio}
+            />
           ) : (
-            <>
-              <AnatomyPillarSection
-                key={activePillar.id}
-                pillar={activePillar}
-                speakingText={speakingText}
-                onPlayAudio={handlePlayAudio}
-              >
-                {activePillar.id === "universal_sentence" && (
-                  <AnatomyUniversalFormula
-                    speakingText={speakingText}
-                    onPlayAudio={handlePlayAudio}
-                  />
-                )}
-              </AnatomyPillarSection>
-              <AnatomyRoadmapFooter
-                activePillarId={activePillar.id}
-                onNavigatePillar={goToPillar}
-              />
-            </>
+            <AnatomyBlocksSubView
+              activePillarId={activePillarId}
+              isIndexOpen={isIndexOpen}
+              speakingText={speakingText}
+              onToggleIndex={() => setIsIndexOpen((v) => !v)}
+              onSelectPillar={(id) => {
+                setActivePillarId(id);
+                setIsIndexOpen(false);
+              }}
+              onPlayAudio={handlePlayAudio}
+            />
           )}
         </div>
       ) : (
@@ -139,4 +135,5 @@ export const PathwayAnatomyModal: React.FC<PathwayAnatomyModalProps> = ({
     </AppModal>
   );
 };
+
 export default PathwayAnatomyModal;

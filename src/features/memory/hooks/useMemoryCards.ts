@@ -4,6 +4,7 @@ import { MemoryCard } from "../../../domain/entities/MemoryCard";
 import { apiMemoryRepository } from "../../../infrastructure/repositories/ApiMemoryRepository";
 import { SupabaseAuthAdapter } from "../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { QUERY_KEYS } from "../../../shared/constants/queryKeys";
+import { isMemoryCardDueNow } from "../services/memorySrsSchedule";
 
 export const useMemoryCards = (category?: string) => {
   const queryClient = useQueryClient();
@@ -40,9 +41,20 @@ export const useMemoryCards = (category?: string) => {
     mutationFn: ({ cardId, score }: { cardId: string; score: number }) =>
       apiMemoryRepository.reviewCard(cardId, score),
     onSuccess: (updatedCard) => {
-      queryClient.setQueryData<MemoryCard[]>(cardsKey, (prev) =>
-        prev ? prev.map((c) => (c.id === updatedCard.id ? updatedCard : c)) : [updatedCard],
-      );
+      const stillDue = isMemoryCardDueNow(updatedCard);
+      const updateList = (prev: MemoryCard[] | undefined): MemoryCard[] => {
+        if (!prev) return stillDue ? [updatedCard] : [];
+        if (!stillDue) {
+          return prev.filter((c) => c.id !== updatedCard.id);
+        }
+        // If AGAIN (<1m) produced an explicit nextReviewAt, rotate card to the end of the due queue
+        if (updatedCard.nextReviewAt && prev.length > 1 && prev.some((c) => c.id === updatedCard.id)) {
+          return [...prev.filter((c) => c.id !== updatedCard.id), updatedCard];
+        }
+        return prev.map((c) => (c.id === updatedCard.id ? updatedCard : c));
+      };
+
+      queryClient.setQueriesData<MemoryCard[]>({ queryKey: QUERY_KEYS.memory.all }, updateList);
     },
   });
 

@@ -4,10 +4,12 @@ import App from "./App";
 import "./index.css";
 import { QueryProvider } from "./shared/providers/QueryProvider";
 import { initSentry } from "./infrastructure/monitoring/sentry";
+import { initAnalytics } from "./infrastructure/monitoring/analytics";
 import { MobileAudioUnlocker } from "./features/conversation/services/speechSynthesisService";
 import { ENV } from "./shared/constants/env";
 
 initSentry();
+initAnalytics();
 MobileAudioUnlocker.init();
 
 // Non-blocking background pre-warm pings: ensures TCP/TLS handshakes are warm

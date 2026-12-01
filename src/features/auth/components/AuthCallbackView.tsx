@@ -7,6 +7,7 @@ import { apiSettingsRepository } from "../../../infrastructure/repositories/ApiS
 import { ApiEntitlementRepository } from "../../../infrastructure/repositories/ApiEntitlementRepository";
 import { providerKeyVault } from "../../settings/services/providerKeyVault";
 import { logger } from "../../../shared/utils/logger";
+import { trackConversionEvent } from "../../../infrastructure/monitoring/analytics";
 import { AuthUser } from "../../../application/ports/IAuthService";
 import { ROUTES } from "../../../routes/routes.config";
 import { AuthStatusDock } from "./AuthStatusDock";
@@ -186,9 +187,13 @@ const AuthCallbackViewInner: React.FC = () => {
       authAdapter.persistSession(activeAccessToken, activeRefreshToken, authUser);
 
       try {
+        ApiEntitlementRepository.invalidateEntitlementCache?.("lingua");
+        const hasTrialSync =
+          typeof window !== "undefined" &&
+          new URLSearchParams(window.location.search).get("trial_sync") === "1";
         const [profile, entitlement] = await Promise.all([
           apiSettingsRepository.getProfile().catch(() => null),
-          ApiEntitlementRepository.getEntitlement("lingua").catch(() => null),
+          ApiEntitlementRepository.getEntitlement("lingua", { force: true }).catch(() => null),
         ]);
         if (entitlement?.hasAccess && entitlement.aiCloudIncluded) {
           await providerKeyVault.setCentralCoreEnabled(true);
@@ -214,8 +219,17 @@ const AuthCallbackViewInner: React.FC = () => {
           localStorage.setItem("lingua_onboarding_completed", "true");
           if (authUser.id) localStorage.setItem(`lingua_onboarding_completed_${authUser.id}`, "true");
           if (authUser.email) localStorage.setItem(`lingua_onboarding_completed_${authUser.email}`, "true");
-          if (isMounted) navigate(ROUTES.HOME, { replace: true });
+          if (isMounted) {
+            navigate(hasTrialSync ? `${ROUTES.HOME}?trial_sync=1` : ROUTES.HOME, {
+              replace: true,
+            });
+          }
         } else {
+          trackConversionEvent("sign_up", {
+            method: "google_oauth",
+            user_id: authUser.id,
+            app: "lingua",
+          });
           authAdapter.persistSession(activeAccessToken, activeRefreshToken, {
             ...authUser,
             onboardingCompleted: false,
@@ -225,7 +239,11 @@ const AuthCallbackViewInner: React.FC = () => {
             if (authUser.id) localStorage.removeItem(`lingua_onboarding_completed_${authUser.id}`);
             if (authUser.email) localStorage.removeItem(`lingua_onboarding_completed_${authUser.email}`);
           }
-          if (isMounted) navigate(ROUTES.ONBOARDING, { replace: true });
+          if (isMounted) {
+            navigate(hasTrialSync ? `${ROUTES.ONBOARDING}?trial_sync=1` : ROUTES.ONBOARDING, {
+              replace: true,
+            });
+          }
         }
       } catch (err) {
         logger.warn("[AuthCallback] Error checking onboarding completion", err);

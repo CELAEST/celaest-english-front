@@ -194,6 +194,7 @@ export const PathwayStudioView: React.FC<PathwayStudioViewProps> = ({
       <PathwayCurriculumSheet open={curriculumOpen} pathway={pathway} activeNodeId={activeNode.id} isGeneratingAi={isGeneratingAi} onClose={() => setCurriculumOpen(false)} onSelectNode={handleSelectNodeGated} onPersonalizeAi={handlePersonalizeAi} />
       <PathwayAnatomyModal
         isOpen={guideSection !== null}
+        cefrLevel={pathway.cefrLevel}
         onClose={() => {
           professorState.cancelAutoGuideDemo();
           setGuideSection(null);

@@ -31,7 +31,7 @@ export function useAiUseCaseModals(contextType: "writing" | "reading" | "speakin
   const dismissRef = useRef<(() => void) | null>(null);
   const lastAutoRetryAtRef = useRef<number>(0);
   const byokOpenRef = useRef(byokOpen);
-  byokOpenRef.current = byokOpen;
+  useEffect(() => { byokOpenRef.current = byokOpen; }, [byokOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -132,6 +132,20 @@ export function useAiUseCaseModals(contextType: "writing" | "reading" | "speakin
     dismissRef.current = null; retryRef.current = null; setRecovery((s) => ({ ...s, isOpen: false }));
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("celaest:unauthorized"));
   }, []);
+
+  useEffect(() => {
+    if (!paywallOpen || !paywallEntitlement || paywallEntitlement.hasAccess || !entitlement.hasAccess || isEntitlementLoading) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      dismissRef.current = null;
+      setPaywallOpen(false);
+      const retry = retryRef.current;
+      retryRef.current = null;
+      if (retry) void retry();
+    });
+    return () => { active = false; };
+  }, [paywallOpen, paywallEntitlement, entitlement.hasAccess, isEntitlementLoading]);
 
   const closeByok = useCallback(() => {
     setByokOpen(false);

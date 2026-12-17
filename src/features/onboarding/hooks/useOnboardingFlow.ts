@@ -31,34 +31,47 @@ export const useOnboardingFlow = () => {
     }
   }, [authAdapter]);
 
+  const [accessState, setAccessState] = useState<"checking" | "offer" | "key" | "error">("checking");
+  const [accessError, setAccessError] = useState("");
+  const [accessAttempt, setAccessAttempt] = useState(0);
+  const [claiming, setClaiming] = useState(false);
+  const refreshAccess = () => { setAccessError(""); setAccessState("checking"); setAccessAttempt(n => n + 1); };
+  const claimTrial = async () => {
+    if (claiming) return;
+    setClaiming(true);
+    setAccessError("");
+    try {
+      await ApiEntitlementRepository.claimWelcomeTrial();
+      setAccessState("checking");
+      refreshAccess();
+    } catch (err) {
+      setAccessError((err as {status?:number})?.status === 409 || /already|409/i.test(String(err))
+        ? "Esta cuenta ya utilizó la prueba. Verifica tu acceso o usa tu propia clave."
+        : "No pudimos activar la prueba. Vuelve a verificar tu acceso. No se inició ningún pago.");
+    } finally { setClaiming(false); }
+  };
+
   // Smart AI Onboarding Bypass: if the user acquired Lingua via CELAEST Marketplace
   // or active Plan (aiCloudIncluded === true), enable Central Core and skip API-Key step.
   useEffect(() => {
-    if (!authAdapter.isAuthenticated() || isCompleted) return;
+    if (!isAuth || step !== "api-key") return;
     let active = true;
-    void ApiEntitlementRepository.getEntitlement("lingua")
+    void ApiEntitlementRepository.getEntitlement("lingua", { force: true })
       .then(async (ent) => {
         if (!active) return;
-        if (ent.hasAccess && ent.aiCloudIncluded) {
-          setIsCloudEntitled(true);
-          await providerKeyVault.setCentralCoreEnabled(true);
-          setStep((current) => (current === "api-key" ? "beginner-check" : current));
-        } else if (ent.hasAccess && !ent.aiCloudIncluded) {
-          setIsCloudEntitled(false);
-          await providerKeyVault.setCentralCoreEnabled(false);
-          const hasKey = await providerKeyVault.hasAnyConfiguredKey();
-          if (hasKey) {
-            setStep((current) => (current === "api-key" ? "beginner-check" : current));
-          }
+        const cloud = ent.hasAccess && ent.aiCloudIncluded && !ent.quotaExhausted;
+        await providerKeyVault.setCentralCoreEnabled(cloud);
+        if (!active) return;
+        setIsCloudEntitled(cloud);
+        if (cloud || (ent.hasAccess && await providerKeyVault.hasAnyConfiguredKey())) {
+          if (active) setStep(current => current === "api-key" ? "beginner-check" : current);
+        } else if (active) {
+          setAccessState(!ent.hasAccess && ent.status === "none" ? "offer" : "key");
         }
       })
-      .catch(() => {
-        // Fallback to standard onboarding if offline or unentitled
-      });
-    return () => {
-      active = false;
-    };
-  }, [authAdapter, isCompleted]);
+      .catch(() => { if (active) setAccessState("error"); });
+    return () => { active = false; };
+  }, [isAuth, step, storedUser?.id, accessAttempt]);
 
   // Global listener for session expiration / 401: instantly route to login form
   useEffect(() => {
@@ -197,7 +210,7 @@ export const useOnboardingFlow = () => {
     prevStep,
     goToStep,
     isBeginnerTrack,
-    isCloudEntitled,
+    isCloudEntitled, accessState, accessError, claiming, claimTrial, refreshAccess, useOwnKey: () => setAccessState("key"),
     selectBeginnerTrack,
     selectExperiencedTrack,
   };

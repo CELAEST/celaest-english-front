@@ -43,6 +43,7 @@ const inFlightEntitlements = new Map<string, Promise<ProductEntitlement>>();
 if (typeof window !== "undefined") {
   const clearCache = () => {
     entitlementCache.clear();
+    inFlightEntitlements.clear();
   };
   window.addEventListener("celaest:auth-changed", clearCache);
   window.addEventListener("celaest:unauthorized", clearCache);
@@ -52,8 +53,10 @@ export class ApiEntitlementRepository {
   static invalidateEntitlementCache(slug?: string): void {
     if (slug) {
       entitlementCache.delete(slug);
+      inFlightEntitlements.delete(slug);
     } else {
       entitlementCache.clear();
+      inFlightEntitlements.clear();
     }
   }
 
@@ -124,18 +127,27 @@ export class ApiEntitlementRepository {
         limits: raw?.limits,
         expiresAt: raw?.expires_at,
       };
-      entitlementCache.set(slug, { data: resolved, fetchedAt: Date.now() });
+
       return resolved;
     })();
 
     inFlightEntitlements.set(slug, fetchPromise);
     try {
-      return await fetchPromise;
+      const data = await fetchPromise;
+      if (inFlightEntitlements.get(slug) === fetchPromise) {
+        entitlementCache.set(slug, { data, fetchedAt: Date.now() });
+      }
+      return data;
     } finally {
       if (inFlightEntitlements.get(slug) === fetchPromise) {
         inFlightEntitlements.delete(slug);
       }
     }
+  }
+
+  static async claimWelcomeTrial(): Promise<void> {
+    await HttpClient.post(`${ENV.celaestBackUrl}/user/marketplace/trial/welcome`, {product_slug: "lingua"});
+    this.invalidateEntitlementCache("lingua");
   }
 
   static async createCheckoutSession(

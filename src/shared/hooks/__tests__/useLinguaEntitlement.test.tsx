@@ -103,6 +103,7 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
         entitlement={{
           ...DEFAULT_FREE_ENTITLEMENT,
           productName: "CELAEST Lingua AI",
+          productId: "lingua-prod-1",
           basePrice: 29.99,
           currency: "USD",
         }}
@@ -114,7 +115,9 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
     expect(screen.getByText(/Desbloquea CELAEST Lingua AI/i)).toBeTruthy();
     expect(screen.getByText("$29.99")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Desbloquear Acceso Ahora/i }));
+    expect(screen.queryByText(/Desbloquear Acceso Ahora/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Comprar licencia mensual/i }));
+    expect(onCheckout).toHaveBeenCalledWith(undefined);
     expect(onCheckout).toHaveBeenCalledTimes(1);
   });
 
@@ -438,7 +441,44 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
     expect(centralCoreSpy).toHaveBeenCalledWith(false);
   });
 
-  it("triggers 1-click WELCOME trial checkout from LinguaMarketplacePaywallModal", () => {
+  it("claims WELCOME via the free endpoint, then verifies access without checkout", async () => {
+    vi.spyOn(SupabaseAuthAdapter.getInstance(), "isAuthenticated").mockReturnValue(true);
+    const post = vi.spyOn(HttpClient, "post").mockResolvedValue({status:"activated"});
+    const checkout = vi.spyOn(ApiEntitlementRepository, "createCheckoutSession").mockRejectedValue(new Error("never pay"));
+    const read = vi.spyOn(ApiEntitlementRepository, "getEntitlement").mockImplementation(async () => ({...DEFAULT_FREE_ENTITLEMENT, productId:"prod", hasAccess:post.mock.calls.length>0, aiCloudIncluded:true}));
+    const Demo = () => {
+      const {startDirectCheckout, hasFullAccess, isLoading} = useLinguaEntitlement();
+      return <button disabled={isLoading} onClick={()=>void startDirectCheckout("WELCOME")}>{hasFullAccess ? "Activo" : "Probar"}</button>;
+    };
+    render(<Demo/>);
+    fireEvent.click(await screen.findByText("Probar"));
+    await waitFor(()=>expect(post).toHaveBeenCalledWith(expect.stringMatching(/\/user\/marketplace\/trial\/welcome$/),{product_slug:"lingua"}));
+    expect(await screen.findByText("Activo")).toBeTruthy();
+    expect(read).toHaveBeenCalledWith("lingua", {force:true});
+    expect(checkout).not.toHaveBeenCalled();
+  });
+
+  it("continues an active trial without payment", () => {
+    const pay=vi.fn(), close=vi.fn();
+    render(<LinguaMarketplacePaywallModal isOpen entitlement={{...DEFAULT_FREE_ENTITLEMENT,hasAccess:true,status:"trial",accessType:"trial"}} onClose={close} onCheckout={pay}/>);
+    fireEvent.click(screen.getByRole("button",{name:/Continuar con mi prueba/i}));
+    expect(close).toHaveBeenCalledOnce(); expect(pay).not.toHaveBeenCalled();
+  });
+
+  it("does not let a stale lookup replace access verified after WELCOME", async () => {
+    ApiEntitlementRepository.invalidateEntitlementCache();
+    let finish!: (value: unknown) => void;
+    vi.spyOn(HttpClient, "get").mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({has_access:true, status:"trial", ai_cloud_included:true});
+    const old = ApiEntitlementRepository.getEntitlement("lingua", {force:true});
+    await ApiEntitlementRepository.getEntitlement("lingua", {force:true});
+    finish({has_access:false, status:"none"});
+    await old;
+    expect((await ApiEntitlementRepository.getEntitlement()).hasAccess).toBe(true);
+    ApiEntitlementRepository.invalidateEntitlementCache();
+  });
+
+  it("offers the free trial as the main action", () => {
     const onCheckout = vi.fn();
     render(
       <LinguaMarketplacePaywallModal
@@ -479,7 +519,8 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
       status: "none",
       productId: "lingua-prod-1",
     });
-    vi.spyOn(ApiEntitlementRepository, "createCheckoutSession").mockRejectedValueOnce(
+    const checkout = vi.spyOn(ApiEntitlementRepository, "createCheckoutSession");
+    vi.spyOn(HttpClient, "post").mockRejectedValueOnce(
       new Error("409 COUPON_ALREADY_USED"),
     );
 
@@ -504,6 +545,7 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/ya utilizó la prueba gratuita WELCOME anteriormente/i)).toBeTruthy();
+      expect(checkout).not.toHaveBeenCalled();
     });
   });
 });

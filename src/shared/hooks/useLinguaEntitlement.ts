@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRef, useCallback, useEffect, useMemo, useState } from "react";
 import {
   DEFAULT_FREE_ENTITLEMENT,
   ProductEntitlement,
@@ -40,6 +40,8 @@ async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<Pro
   const force = Boolean(options?.force);
 
   if (!SupabaseAuthAdapter.getInstance().isAuthenticated()) {
+    ++syncSeq;
+    inFlightSync = null;
     lastSyncedAt = 0;
     lastFailedAt = 0;
     ApiEntitlementRepository.invalidateEntitlementCache("lingua");
@@ -80,9 +82,8 @@ async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<Pro
 
     try {
       const resolved = await fetchWithRetry();
-      if (syncSeq === syncToken) {
-        inFlightSync = null;
-      }
+      if (syncSeq !== syncToken) return inFlightSync ?? cachedEntitlement;
+      inFlightSync = null;
       lastSyncedAt = Date.now();
       lastFailedAt = 0;
       broadcastEntitlement(resolved);
@@ -97,9 +98,8 @@ async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<Pro
       void Promise.resolve(providerKeyVault.setCentralCoreEnabled?.(isEligibleForCloud)).catch(() => {});
       return resolved;
     } catch {
-      if (syncSeq === syncToken) {
-        inFlightSync = null;
-      }
+      if (syncSeq !== syncToken) return inFlightSync ?? cachedEntitlement;
+      inFlightSync = null;
       lastFailedAt = Date.now();
       broadcastEntitlement(DEFAULT_FREE_ENTITLEMENT);
       void Promise.resolve(providerKeyVault.setCentralCoreEnabled?.(false)).catch(() => {});
@@ -247,11 +247,21 @@ export function useLinguaEntitlement() {
     };
   }, []);
 
+  const submitting = useRef(false);
   const startDirectCheckout = useCallback(
     async (couponCode?: string) => {
+      if (submitting.current) return;
+      submitting.current = true;
+      const welcome = ["WELCOME", "BIENVENIDO"].includes(couponCode?.trim().toUpperCase() ?? "");
       setIsCheckoutLoading(true);
       setCheckoutError(null);
       try {
+        if (welcome) {
+          if (!entitlement.hasAccess) await ApiEntitlementRepository.claimWelcomeTrial();
+          const verified = await refreshEntitlement(true);
+          if (!verified.hasAccess) setCheckoutError("No pudimos verificar tu acceso. Pulsa Verificar para volver a consultar. No se ha iniciado ningún pago.");
+          return;
+        }
         const returnUrl =
           typeof window !== "undefined" ? window.location.origin : "";
         if (entitlement.productId) {
@@ -275,7 +285,7 @@ export function useLinguaEntitlement() {
       } catch (err) {
         const msg = String(err).toLowerCase();
         if (
-          msg.includes("409") ||
+          (err as {status?:number})?.status === 409 || msg.includes("409") ||
           msg.includes("already") ||
           msg.includes("coupon_already_used") ||
           msg.includes("usado")
@@ -285,14 +295,15 @@ export function useLinguaEntitlement() {
           );
         } else {
           setCheckoutError(
-            "No se pudo iniciar el checkout. Inténtalo de nuevo.",
+            welcome ? "No pudimos activar la prueba. Verifica tu acceso o reintenta. No se ha iniciado ningún pago." : "No se pudo iniciar el checkout. Inténtalo de nuevo.",
           );
         }
       } finally {
+        submitting.current = false;
         setIsCheckoutLoading(false);
       }
     },
-    [entitlement.productId],
+    [entitlement.productId, entitlement.hasAccess, refreshEntitlement],
   );
 
   const canAccessNode = useCallback(
@@ -304,12 +315,18 @@ export function useLinguaEntitlement() {
     entitlement.hasAccess &&
     (entitlement.status === "trial" || entitlement.accessType === "trial");
 
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isTrial) return;
+    const id = window.setInterval(() => setClock(Date.now()), 60000);
+    return () => window.clearInterval(id);
+  }, [isTrial]);
   const trialDaysRemaining = useMemo(() => {
     if (!isTrial || !entitlement.expiresAt) return null;
-    const msLeft = new Date(entitlement.expiresAt).getTime() - Date.now();
+    const msLeft = new Date(entitlement.expiresAt).getTime() - clock;
     if (!Number.isFinite(msLeft) || msLeft <= 0) return 0;
     return Math.max(1, Math.ceil(msLeft / (1000 * 60 * 60 * 24)));
-  }, [isTrial, entitlement.expiresAt]);
+  }, [isTrial, entitlement.expiresAt, clock]);
 
   return {
     entitlement,

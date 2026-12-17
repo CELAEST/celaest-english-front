@@ -31,7 +31,7 @@ const OnboardingViewInner: React.FC<OnboardingViewProps> = ({ onFinish }) => {
     openAuth,
     learnerProfile,
     updateLearnerProfile,
-    isCloudEntitled,
+    isCloudEntitled, accessState, accessError, claiming, claimTrial, refreshAccess, useOwnKey,
     selectBeginnerTrack,
     selectExperiencedTrack,
     answers,
@@ -141,8 +141,8 @@ const OnboardingViewInner: React.FC<OnboardingViewProps> = ({ onFinish }) => {
 
                 let hasCloudAi = false;
                 try {
-                  const ent = await ApiEntitlementRepository.getEntitlement("lingua");
-                  if (ent.hasAccess && ent.aiCloudIncluded) {
+                  const ent = await ApiEntitlementRepository.getEntitlement("lingua", {force:true});
+                  if (ent.hasAccess && ent.aiCloudIncluded && !ent.quotaExhausted) {
                     hasCloudAi = true;
                     await providerKeyVault.setCentralCoreEnabled(true);
                   }
@@ -246,9 +246,23 @@ const OnboardingViewInner: React.FC<OnboardingViewProps> = ({ onFinish }) => {
           {step === "welcome" && (
             <OnboardingWelcomeStep onBegin={nextStep} onOpenLogin={openAuth} />
           )}
-          {step === "api-key" && (
-            <OnboardingApiKeyStep onNext={nextStep} />
-          )}
+          {step === "api-key" && (accessState === "key" ? <OnboardingApiKeyStep onNext={nextStep} /> : (
+            <div className="relative z-20 mx-auto flex h-full w-full max-w-[1280px] flex-col justify-center px-6 sm:px-16">
+              <div className="max-w-md space-y-5">
+                {accessState === "checking" ? <p role="status">Verificando tu acceso a Lingua…</p> : <>
+                  <h1 className="text-3xl font-medium tracking-tight">{accessState === "error" ? "No pudimos verificar tu acceso" : "Practica inglés con Lingua"}</h1>
+                  {accessState === "offer" && <>
+                    <p className="text-sm leading-relaxed text-zinc-300">15 días con todas las bases y 200 peticiones de IA para cuentas elegibles. Sin tarjeta ni clave de Groq.</p>
+                    <button type="button" disabled={claiming} onClick={claimTrial} className="w-full rounded-xl bg-violet-600 p-3 font-semibold hover:bg-violet-500 disabled:opacity-60">{claiming ? "Activando…" : "Probar 15 días gratis"}</button>
+                  </>}
+                  {accessError && <p role="alert" className="text-sm text-amber-200">{accessError}</p>}
+                  <button type="button" disabled={claiming} onClick={refreshAccess} className="block py-2 text-violet-200">Ya tengo acceso · Verificar</button>
+                  <button type="button" disabled={claiming} onClick={useOwnKey} className="block py-2 text-sm text-zinc-300">Usar mi propia clave de Groq</button>
+                  <button type="button" disabled={claiming} onClick={() => void authAdapter.logout()} className="text-sm text-zinc-400">Cerrar sesión</button>
+                </>}
+              </div>
+            </div>
+          ))}
           {step === "beginner-check" && (
             <OnboardingBeginnerCheckStep
               profile={learnerProfile}

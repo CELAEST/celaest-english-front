@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ApiEntitlementRepository } from "../../../../infrastructure/repositories/ApiEntitlementRepository";
+import { DEFAULT_FREE_ENTITLEMENT } from "../../../../domain/entities/ProductEntitlement";
 import { OnboardingView } from "../OnboardingView";
 import { SupabaseAuthAdapter } from "../../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { apiSettingsRepository } from "../../../../infrastructure/repositories/ApiSettingsRepository";
@@ -25,8 +27,9 @@ describe("Onboarding Registration Flow - Begin Screen Contract", () => {
     localStorage.clear();
   });
 
-  it("fresh registration directs user directly to API Key setup instead of bouncing to Begin", async () => {
+  it("fresh registration offers free trial before optional BYOK", async () => {
     const authAdapter = SupabaseAuthAdapter.getInstance();
+    vi.spyOn(ApiEntitlementRepository,"getEntitlement").mockResolvedValue(DEFAULT_FREE_ENTITLEMENT);
     // Simulate user registered: authenticated but not completed onboarding
     vi.spyOn(authAdapter, "isAuthenticated").mockReturnValue(true);
     vi.spyOn(authAdapter, "getStoredUser").mockReturnValue({
@@ -59,8 +62,8 @@ describe("Onboarding Registration Flow - Begin Screen Contract", () => {
     // onFinish MUST NOT be called for a fresh unonboarded user
     expect(onFinish).not.toHaveBeenCalled();
 
-    // The user MUST see the "Conecta tu Motor Groq" (api-key) screen directly
-    expect(screen.getByText("Conecta tu Motor Groq")).toBeInTheDocument();
+    expect(await screen.findByRole("button",{name:/Probar 15 días gratis/i})).toBeInTheDocument();
+    expect(screen.queryByText("Conecta tu Motor Groq")).toBeNull();
   });
 
   it("returning user with onboardingCompleted=true triggers onFinish to direct to dashboard", async () => {

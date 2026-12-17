@@ -3,6 +3,7 @@ import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { WorkspaceHeroSection } from "./WorkspaceHeroSection";
 import { WorkspaceOrbCallouts } from "./WorkspaceOrbCallouts";
 import { WorkspacePromptBar } from "./WorkspacePromptBar";
+import { logger } from "../../../shared/utils/logger";
 import { LinguaMarketplacePaywallModal } from "./LinguaMarketplacePaywallModal";
 import { LinguaByokRequiredModal } from "./LinguaByokRequiredModal";
 import { LinguaTrialStatusBadge } from "./LinguaTrialStatusBadge";
@@ -87,6 +88,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
     checkoutError,
     isByokMode,
   } = useLinguaEntitlement();
+  const pendingRoute = React.useRef<string | null>(null);
   const [paywallOpen, setPaywallOpen] = useState<boolean>(false);
   const [paywallFeature, setPaywallFeature] = useState<string | undefined>();
   const [byokOpen, setByokOpen] = useState<boolean>(false);
@@ -161,13 +163,13 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
       if (document.visibilityState === "hidden") {
         try {
           video.pause();
-        } catch {}
+        } catch { /* Best effort: playback or local storage may be unavailable. */ }
       } else if (activeTab === "workspace") {
         void video.play().catch(() => {});
       } else {
         try {
           video.pause();
-        } catch {}
+        } catch { /* Best effort: playback or local storage may be unavailable. */ }
       }
     };
 
@@ -218,7 +220,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
             }
           }
         }
-      } catch {}
+      } catch { /* Best effort: playback or local storage may be unavailable. */ }
     }
     const lower = raw.toLowerCase();
     if (
@@ -253,6 +255,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
 
   useEffect(() => {
     if (!isEntitlementLoading && !hasFullAccess && GATED_FEATURE_NAMES[activeTab]) {
+      pendingRoute.current = activeTab;
       setPaywallFeature(GATED_FEATURE_NAMES[activeTab]);
       setPaywallOpen(true);
       setActiveTab("workspace");
@@ -272,6 +275,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
         return;
       }
       if (GATED_FEATURE_NAMES[route] && !isEntitlementLoading && !hasFullAccess) {
+        pendingRoute.current = route;
         setPaywallFeature(GATED_FEATURE_NAMES[route]);
         setPaywallOpen(true);
         return;
@@ -287,6 +291,14 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
     [isEntitlementLoading, hasFullAccess, onNavigate],
   );
 
+  useEffect(() => {
+    const route = pendingRoute.current;
+    if (!paywallOpen || !route || isEntitlementLoading || !hasFullAccess) return;
+    pendingRoute.current = null;
+    setPaywallOpen(false);
+    handleSelectNav(route);
+  }, [paywallOpen, isEntitlementLoading, hasFullAccess, handleSelectNav]);
+
   const handleBackToWorkspace = React.useCallback(() => {
     handleSelectNav(import.meta.env.DEV ? "workspace" : "pathway");
   }, [handleSelectNav]);
@@ -297,7 +309,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
         await import("../../../infrastructure/adapters/auth/SupabaseAuthAdapter");
       await SupabaseAuthAdapter.getInstance().logout();
     } catch (e) {
-      console.error("Logout error", e);
+      logger.warn("Logout error", e);
     }
     if (onNavigate) onNavigate("onboarding");
   }, [onNavigate]);
@@ -345,8 +357,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
           playsInline
           preload="metadata"
           disablePictureInPicture
-          // @ts-ignore
-          disableRemotePlayback
+          {...{disableRemotePlayback: true}}
           onLoadedData={handleHomeVideoLoaded}
           onCanPlay={handleHomeVideoLoaded}
           className={`w-full h-full object-cover object-[55%_88%] sm:object-[56%_92%] lg:object-[58%_97%] pointer-events-none select-none transition-opacity duration-500 ${
@@ -426,7 +437,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
                         localStorage.removeItem(
                           "celaest:interview:ai_questions:v2:" + activeUserLevel,
                         );
-                      } catch {}
+                      } catch { /* Best effort: playback or local storage may be unavailable. */ }
                       window.location.reload();
                     }}
                     className="rounded-full bg-[#8B5CF6] px-5 py-2 text-sm text-white cursor-pointer"
@@ -725,7 +736,7 @@ export const WorkspaceDashboardViewComponent: React.FC<WorkspaceDashboardViewPro
           isCheckoutLoading={isCheckoutLoading}
           isRefreshing={isEntitlementLoading}
           errorMessage={checkoutError}
-          onClose={() => setPaywallOpen(false)}
+          onClose={() => { pendingRoute.current = null; setPaywallOpen(false); }}
           onCheckout={(code) => void startDirectCheckout(code)}
           onRefreshEntitlement={() => void refreshEntitlement()}
         />

@@ -167,8 +167,8 @@ export function useAiUseCaseModals(contextType: "writing" | "reading" | "speakin
     (entitlement.status === "trial" || entitlement.accessType === "trial");
 
   return {
-    contextType, entitlement, isEntitlementLoading, canAccessNode, refreshEntitlement, isByokMode, isTrial, aiRequestsLimit: entitlement.aiRequestsLimit, isCheckoutLoading, checkoutError, startDirectCheckout, isRefreshingPaywall,
-    byokOpen, byokMode, paywallOpen, paywallEntitlement: paywallEntitlement ?? entitlement, paywallFeature, recovery,
+    contextType, entitlement, isEntitlementLoading, canAccessNode, refreshEntitlement, isByokMode, isTrial, aiRequestsLimit: entitlement.aiRequestsLimit, isCheckoutLoading, checkoutError, startDirectCheckout, isRefreshingPaywall: isRefreshingPaywall || isEntitlementLoading,
+    byokOpen, byokMode, paywallOpen, paywallEntitlement: entitlement, paywallFeature, recovery,
     openByokModal, openPaywallModal, handleAiFailure, handleRefreshPaywall,
     closeByok, closePaywall, closeRecovery,
     handleByokConfigured, handleOpenPaywallFromByok, handleRecoveryResume, handleReauth,

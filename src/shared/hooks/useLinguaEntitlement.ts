@@ -6,6 +6,7 @@ import {
 import { providerKeyVault } from "../../features/settings/services/providerKeyVault";
 import { SupabaseAuthAdapter } from "../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { ApiEntitlementRepository } from "../../infrastructure/repositories/ApiEntitlementRepository";
+import { resolveWelcomeTrial } from "../services/welcomeTrial";
 import { ENV } from "../constants/env";
 import { trackConversionEvent } from "../../infrastructure/monitoring/analytics";
 
@@ -22,6 +23,19 @@ let syncSeq = 0;
 let subscriberCount = 0;
 let teardownCoordinator: (() => void) | null = null;
 
+// Auth can change while no component is subscribed.
+function resetAccount() {
+  ++syncSeq;
+  inFlightSync = null;
+  cachedEntitlement = DEFAULT_FREE_ENTITLEMENT;
+  hasFetchedInitial = false;
+  lastSyncedAt = lastFailedAt = 0;
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("celaest:auth-changed", resetAccount);
+  window.addEventListener("celaest:unauthorized", resetAccount);
+}
+
 export function getCachedLinguaEntitlement(): ProductEntitlement {
   return cachedEntitlement;
 }
@@ -34,6 +48,23 @@ function broadcastEntitlement(next: ProductEntitlement) {
       new CustomEvent<ProductEntitlement>(ENTITLEMENT_SYNC_EVENT, { detail: next }),
     );
   }
+}
+
+function publishVerified(resolved: ProductEntitlement) {
+  ++syncSeq;
+  inFlightSync = null;
+  lastSyncedAt = Date.now();
+  lastFailedAt = 0;
+  broadcastEntitlement(resolved);
+  const isEligibleForCloud =
+    resolved.hasAccess &&
+    resolved.aiCloudIncluded &&
+    resolved.quotaExhausted !== true &&
+    resolved.status !== "expired" &&
+    resolved.status !== "revoked" &&
+    resolved.status !== "suspended" &&
+    resolved.status !== "cancelled";
+  void Promise.resolve(providerKeyVault.setCentralCoreEnabled?.(isEligibleForCloud)).catch(() => {});
 }
 
 async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<ProductEntitlement> {
@@ -83,19 +114,7 @@ async function syncLinguaEntitlement(options?: { force?: boolean }): Promise<Pro
     try {
       const resolved = await fetchWithRetry();
       if (syncSeq !== syncToken) return inFlightSync ?? cachedEntitlement;
-      inFlightSync = null;
-      lastSyncedAt = Date.now();
-      lastFailedAt = 0;
-      broadcastEntitlement(resolved);
-      const isEligibleForCloud =
-        resolved.hasAccess &&
-        resolved.aiCloudIncluded &&
-        resolved.quotaExhausted !== true &&
-        resolved.status !== "expired" &&
-        resolved.status !== "revoked" &&
-        resolved.status !== "suspended" &&
-        resolved.status !== "cancelled";
-      void Promise.resolve(providerKeyVault.setCentralCoreEnabled?.(isEligibleForCloud)).catch(() => {});
+      publishVerified(resolved);
       return resolved;
     } catch {
       if (syncSeq !== syncToken) return inFlightSync ?? cachedEntitlement;
@@ -142,10 +161,12 @@ function retainCoordinator(): () => void {
     }, ENTITLEMENT_STALE_MS);
 
     window.addEventListener("celaest:auth-changed", handleAuthChanged);
+    window.addEventListener("celaest:unauthorized", handleAuthChanged);
     window.addEventListener("focus", handleFocus);
     teardownCoordinator = () => {
       window.clearInterval(intervalId);
       window.removeEventListener("celaest:auth-changed", handleAuthChanged);
+      window.removeEventListener("celaest:unauthorized", handleAuthChanged);
       window.removeEventListener("focus", handleFocus);
       teardownCoordinator = null;
     };
@@ -160,6 +181,8 @@ function retainCoordinator(): () => void {
 }
 
 export function useLinguaEntitlement() {
+  const generation = useRef(0);
+  const submitting = useRef(false);
   const [entitlement, setEntitlement] = useState<ProductEntitlement>(
     cachedEntitlement,
   );
@@ -168,7 +191,7 @@ export function useLinguaEntitlement() {
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const refreshEntitlement = useCallback(async (force = true) => {
-    if (!hasFetchedInitial) setIsLoading(true);
+    if (force || !hasFetchedInitial) setIsLoading(true);
     try {
       const resolved = await syncLinguaEntitlement({ force });
       setEntitlement(resolved);
@@ -226,6 +249,17 @@ export function useLinguaEntitlement() {
     };
     void init();
 
+    const invalidate = () => { ++generation.current; };
+    const handleAccount = () => {
+      invalidate();
+      submitting.current = false;
+      setCheckoutError(null);
+      setIsCheckoutLoading(false);
+      setEntitlement(DEFAULT_FREE_ENTITLEMENT);
+      setIsLoading(!hasFetchedInitial && SupabaseAuthAdapter.getInstance().isAuthenticated());
+    };
+    window.addEventListener("celaest:auth-changed", handleAccount);
+    window.addEventListener("celaest:unauthorized", handleAccount);
     const handleSynced = (e: Event) => {
       const custom = e as CustomEvent<ProductEntitlement>;
       if (active && custom.detail) {
@@ -240,6 +274,9 @@ export function useLinguaEntitlement() {
 
     return () => {
       active = false;
+      invalidate();
+      window.removeEventListener("celaest:auth-changed", handleAccount);
+      window.removeEventListener("celaest:unauthorized", handleAccount);
       releaseCoordinator();
       if (typeof window !== "undefined") {
         window.removeEventListener(ENTITLEMENT_SYNC_EVENT, handleSynced);
@@ -247,18 +284,24 @@ export function useLinguaEntitlement() {
     };
   }, []);
 
-  const submitting = useRef(false);
   const startDirectCheckout = useCallback(
     async (couponCode?: string) => {
       if (submitting.current) return;
       submitting.current = true;
+      const current = generation.current;
       const welcome = ["WELCOME", "BIENVENIDO"].includes(couponCode?.trim().toUpperCase() ?? "");
       setIsCheckoutLoading(true);
       setCheckoutError(null);
       try {
         if (welcome) {
-          if (!entitlement.hasAccess) await ApiEntitlementRepository.claimWelcomeTrial();
-          const verified = await refreshEntitlement(true);
+          const verified = await resolveWelcomeTrial(() => current === generation.current);
+          if (current !== generation.current) return;
+          if (!verified) throw new Error("Sesión no válida");
+          publishVerified(verified);
+          if (!verified.hasAccess && verified.welcomeRedeemed) {
+            setCheckoutError("Tu cuenta ya utilizó la prueba gratuita WELCOME anteriormente.");
+            return;
+          }
           if (!verified.hasAccess) setCheckoutError("No pudimos verificar tu acceso. Pulsa Verificar para volver a consultar. No se ha iniciado ningún pago.");
           return;
         }
@@ -270,6 +313,7 @@ export function useLinguaEntitlement() {
             returnUrl,
             couponCode,
           );
+          if (current !== generation.current) return;
           if (session.checkoutUrl && typeof window !== "undefined") {
             trackConversionEvent("begin_checkout", {
               product_id: entitlement.productId,
@@ -283,6 +327,7 @@ export function useLinguaEntitlement() {
           window.open(ENV.marketplaceDashboardUrl, "_blank", "noopener,noreferrer");
         }
       } catch (err) {
+        if (current !== generation.current) return;
         const msg = String(err).toLowerCase();
         if (
           (err as {status?:number})?.status === 409 || msg.includes("409") ||
@@ -299,11 +344,13 @@ export function useLinguaEntitlement() {
           );
         }
       } finally {
-        submitting.current = false;
-        setIsCheckoutLoading(false);
+        if (current === generation.current) {
+          submitting.current = false;
+          setIsCheckoutLoading(false);
+        }
       }
     },
-    [entitlement.productId, entitlement.hasAccess, refreshEntitlement],
+    [entitlement.productId],
   );
 
   const canAccessNode = useCallback(

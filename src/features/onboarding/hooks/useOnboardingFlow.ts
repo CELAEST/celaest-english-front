@@ -1,4 +1,6 @@
-import { useState, useEffect } from "react";
+import { canOfferWelcome, ProductEntitlement } from "../../../domain/entities/ProductEntitlement";
+import { resolveWelcomeTrial } from "../../../shared/services/welcomeTrial";
+import { useRef, useState, useEffect } from "react";
 import { OnboardingStep, UserAnswer, LearnerProfileData } from "../types";
 import { SupabaseAuthAdapter } from "../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
 import { ApiEntitlementRepository } from "../../../infrastructure/repositories/ApiEntitlementRepository";
@@ -36,50 +38,64 @@ export const useOnboardingFlow = () => {
   const [accessAttempt, setAccessAttempt] = useState(0);
   const [claiming, setClaiming] = useState(false);
   const refreshAccess = () => { setAccessError(""); setAccessState("checking"); setAccessAttempt(n => n + 1); };
+  const generation = useRef(0);
+  const applyAccess = async (ent: ProductEntitlement, current: number) => {
+    if (generation.current !== current) return;
+    const cloud = ent.hasAccess && ent.aiCloudIncluded && !ent.quotaExhausted;
+    await providerKeyVault.setCentralCoreEnabled(cloud);
+    if (generation.current !== current) return;
+    setIsCloudEntitled(cloud);
+    if (cloud || (ent.hasAccess && await providerKeyVault.hasAnyConfiguredKey())) {
+      if (generation.current === current) setStep(step => step === "api-key" ? "beginner-check" : step);
+    } else if (generation.current === current) {
+      setAccessState(canOfferWelcome(ent) ? "offer" : "key");
+    }
+  };
   const claimTrial = async () => {
-    if (claiming) return;
+    if (claiming || accessState !== "offer") return;
+    const current = ++generation.current;
     setClaiming(true);
     setAccessError("");
     try {
-      await ApiEntitlementRepository.claimWelcomeTrial();
-      setAccessState("checking");
-      refreshAccess();
+      const ent = await resolveWelcomeTrial(() => generation.current === current);
+      if (!ent) throw new Error("Sesión no válida");
+      await applyAccess(ent, current);
     } catch (err) {
+      if (generation.current !== current) return;
+      setAccessState("error");
       setAccessError((err as {status?:number})?.status === 409 || /already|409/i.test(String(err))
         ? "Esta cuenta ya utilizó la prueba. Verifica tu acceso o usa tu propia clave."
         : "No pudimos activar la prueba. Vuelve a verificar tu acceso. No se inició ningún pago.");
-    } finally { setClaiming(false); }
+    } finally { if (generation.current === current) setClaiming(false); }
   };
 
   // Smart AI Onboarding Bypass: if the user acquired Lingua via CELAEST Marketplace
   // or active Plan (aiCloudIncluded === true), enable Central Core and skip API-Key step.
   useEffect(() => {
     if (!isAuth || step !== "api-key") return;
-    let active = true;
+    const current = ++generation.current;
     void ApiEntitlementRepository.getEntitlement("lingua", { force: true })
-      .then(async (ent) => {
-        if (!active) return;
-        const cloud = ent.hasAccess && ent.aiCloudIncluded && !ent.quotaExhausted;
-        await providerKeyVault.setCentralCoreEnabled(cloud);
-        if (!active) return;
-        setIsCloudEntitled(cloud);
-        if (cloud || (ent.hasAccess && await providerKeyVault.hasAnyConfiguredKey())) {
-          if (active) setStep(current => current === "api-key" ? "beginner-check" : current);
-        } else if (active) {
-          setAccessState(!ent.hasAccess && ent.status === "none" ? "offer" : "key");
-        }
-      })
-      .catch(() => { if (active) setAccessState("error"); });
-    return () => { active = false; };
+      .then(ent => applyAccess(ent, current))
+      .catch(() => { if (generation.current === current) setAccessState("error"); });
+    const invalidate = () => { ++generation.current; };
+    return invalidate;
   }, [isAuth, step, storedUser?.id, accessAttempt]);
 
   // Global listener for session expiration / 401: instantly route to login form
   useEffect(() => {
+    const resetAccess = () => {
+      ++generation.current;
+      setClaiming(false);
+      setIsCloudEntitled(false);
+      refreshAccess();
+    };
     const handleAuthRevoked = () => {
+      resetAccess();
       setStep("auth");
     };
 
     const handleAuthChanged = () => {
+      resetAccess();
       if (!authAdapter.isAuthenticated()) {
         setStep("auth");
       } else {
@@ -89,7 +105,7 @@ export const useOnboardingFlow = () => {
           ((latestUser?.id ? localStorage.getItem(`lingua_onboarding_completed_${latestUser.id}`) === "true" : false) ||
             (latestUser?.email ? localStorage.getItem(`lingua_onboarding_completed_${latestUser.email}`) === "true" : false) ||
             latestUser?.onboardingCompleted === true);
-        setStep((current) => (current === "auth" ? (latestCompleted ? "ready" : "api-key") : current));
+        setStep((current) => (current === "auth" || latestUser?.id !== storedUser?.id ? (latestCompleted ? "ready" : "api-key") : current));
       }
     };
 
@@ -99,7 +115,7 @@ export const useOnboardingFlow = () => {
       window.removeEventListener("celaest:unauthorized", handleAuthRevoked);
       window.removeEventListener("celaest:auth-changed", handleAuthChanged);
     };
-  }, [authAdapter]);
+  }, [authAdapter, storedUser?.id]);
 
   const [learnerProfile, setLearnerProfile] = useState<LearnerProfileData>({
     name: storedUser?.name || "Learner",

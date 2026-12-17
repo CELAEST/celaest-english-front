@@ -14,8 +14,13 @@ export type EntitlementStatus =
   | "cancelled"
   | "none";
 
+export function canOfferWelcome(ent: ProductEntitlement): boolean {
+  return !ent.hasAccess && !ent.welcomeRedeemed && (!ent.status || ent.status === "none");
+}
+
 export interface ProductEntitlement {
   hasAccess: boolean;
+  welcomeRedeemed?: boolean | undefined;
   accessType: EntitlementAccessType;
   productId: string;
   productSlug: string;

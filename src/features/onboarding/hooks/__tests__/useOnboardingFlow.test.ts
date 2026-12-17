@@ -1,7 +1,40 @@
 import { describe, it, expect, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { useOnboardingFlow } from "../useOnboardingFlow";
 import { SupabaseAuthAdapter } from "../../../../infrastructure/adapters/auth/SupabaseAuthAdapter";
+
+import { ApiEntitlementRepository } from "../../../../infrastructure/repositories/ApiEntitlementRepository";
+import { DEFAULT_FREE_ENTITLEMENT } from "../../../../domain/entities/ProductEntitlement";
+import { providerKeyVault } from "../../../settings/services/providerKeyVault";
+
+it("checks fresh history before onboarding claim", async () => {
+  vi.spyOn(SupabaseAuthAdapter.getInstance(), "isAuthenticated").mockReturnValue(true);
+  vi.spyOn(providerKeyVault, "setCentralCoreEnabled").mockResolvedValue(undefined);
+  const read = vi.spyOn(ApiEntitlementRepository, "getEntitlement").mockResolvedValue(DEFAULT_FREE_ENTITLEMENT);
+  const claim = vi.spyOn(ApiEntitlementRepository, "claimWelcomeTrial").mockResolvedValue();
+  try {
+    const {result} = renderHook(useOnboardingFlow);
+    await waitFor(() => expect(result.current.accessState).toBe("offer"));
+    read.mockResolvedValue({...DEFAULT_FREE_ENTITLEMENT, welcomeRedeemed:true});
+    await act(() => result.current.claimTrial());
+    expect(claim).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.accessState).toBe("key"));
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("rechecks onboarding after an account event without relying on stored IDs", async () => {
+  vi.spyOn(SupabaseAuthAdapter.getInstance(), "isAuthenticated").mockReturnValue(true);
+  vi.spyOn(providerKeyVault, "setCentralCoreEnabled").mockResolvedValue(undefined);
+  const read = vi.spyOn(ApiEntitlementRepository, "getEntitlement").mockResolvedValue(DEFAULT_FREE_ENTITLEMENT);
+  try {
+    const {result} = renderHook(useOnboardingFlow);
+    await waitFor(() => expect(result.current.accessState).toBe("offer"));
+    read.mockResolvedValue({...DEFAULT_FREE_ENTITLEMENT, hasAccess:true, aiCloudIncluded:true});
+    act(() => { window.dispatchEvent(new Event("celaest:auth-changed")); });
+    expect(result.current.accessState).toBe("checking");
+    await waitFor(() => expect(result.current.step).toBe("beginner-check"));
+  } finally { vi.restoreAllMocks(); }
+});
 
 describe("useOnboardingFlow - Track Selection & Question Reusability", () => {
   it("transitions from welcome to api-key upon nextStep()", () => {

@@ -1,6 +1,6 @@
 import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, renderHook, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { useLinguaEntitlement } from "../useLinguaEntitlement";
 import { useAiUseCaseModals } from "../useAiUseCaseModals";
 import { ApiEntitlementRepository } from "../../../infrastructure/repositories/ApiEntitlementRepository";
@@ -25,6 +25,63 @@ const Harness: React.FC = () => {
 };
 
 describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
+  it("keeps historical redemption even when status is none", async () => {
+    vi.spyOn(HttpClient, "get").mockResolvedValue({has_access:false, status:"none", welcome_redeemed:true});
+    const ent = await ApiEntitlementRepository.getEntitlement("lingua", {force:true});
+    expect(ent).toMatchObject({welcomeRedeemed:true});
+    render(<LinguaMarketplacePaywallModal isOpen entitlement={ent} onClose={vi.fn()} onCheckout={vi.fn()}/>);
+    expect(screen.queryByText(/15 días/i)).toBeNull();
+    expect(screen.queryByRole("button", {name:/Probar/i})).toBeNull();
+  });
+
+  it.each([true, false])("checks fresh history before WELCOME (active=%s)", async (hasAccess) => {
+    vi.spyOn(SupabaseAuthAdapter.getInstance(), "isAuthenticated").mockReturnValue(true);
+    const read = vi.spyOn(ApiEntitlementRepository, "getEntitlement").mockResolvedValue(DEFAULT_FREE_ENTITLEMENT);
+    const claim = vi.spyOn(ApiEntitlementRepository, "claimWelcomeTrial").mockResolvedValue();
+    const pay = vi.spyOn(ApiEntitlementRepository, "createCheckoutSession");
+    const {result} = renderHook(useLinguaEntitlement);
+    await waitFor(() => expect(result.current.hasFullAccess).toBe(false));
+    read.mockResolvedValue({...DEFAULT_FREE_ENTITLEMENT, hasAccess, welcomeRedeemed:true});
+    await act(() => result.current.startDirectCheckout("BIENVENIDO"));
+    expect(claim).not.toHaveBeenCalled();
+    expect(pay).not.toHaveBeenCalled();
+    expect(result.current.hasFullAccess).toBe(hasAccess);
+    expect(result.current.entitlement.welcomeRedeemed).toBe(true);
+  });
+
+  it("drops pending WELCOME and modal snapshots on account switch", async () => {
+    vi.spyOn(SupabaseAuthAdapter.getInstance(), "isAuthenticated").mockReturnValue(true);
+    const read = vi.spyOn(ApiEntitlementRepository, "getEntitlement").mockResolvedValue(DEFAULT_FREE_ENTITLEMENT);
+    const claim = vi.spyOn(ApiEntitlementRepository, "claimWelcomeTrial").mockResolvedValue();
+    const {result} = renderHook(() => useAiUseCaseModals());
+    await waitFor(() => expect(result.current.isEntitlementLoading).toBe(false));
+    act(() => result.current.openPaywallModal());
+    let finish!: (value: typeof DEFAULT_FREE_ENTITLEMENT) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({...DEFAULT_FREE_ENTITLEMENT, welcomeRedeemed:true});
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.startDirectCheckout("WELCOME"); });
+    await act(async () => { window.dispatchEvent(new Event("celaest:auth-changed")); });
+    await act(async () => { finish(DEFAULT_FREE_ENTITLEMENT); await pending; });
+    expect(claim).not.toHaveBeenCalled();
+    expect(result.current.paywallEntitlement.welcomeRedeemed).toBe(true);
+  });
+
+  it("refreshes on modal entry and continues an active license without checkout", async () => {
+    const refresh = vi.fn(), close = vi.fn(), pay = vi.fn();
+    render(<LinguaMarketplacePaywallModal isOpen entitlement={{...DEFAULT_FREE_ENTITLEMENT,hasAccess:true,status:"active"}}
+      onClose={close} onCheckout={pay} onRefreshEntitlement={refresh}/>);
+    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", {name:/Continuar/i}));
+    expect(close).toHaveBeenCalledOnce();
+    expect(pay).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a malformed authenticated response as trial eligibility", async () => {
+    vi.spyOn(HttpClient, "get").mockResolvedValue({});
+    await expect(ApiEntitlementRepository.getEntitlement("lingua", {force:true})).rejects.toThrow();
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     window.history.replaceState({}, "", "/workspace");
@@ -264,13 +321,13 @@ describe("useLinguaEntitlement & LinguaMarketplacePaywallModal", () => {
 
     expect(screen.queryByRole("button", { name: /Gemini/i })).toBeNull();
     const input = screen.getByPlaceholderText("gsk_...");
-    fireEvent.change(input, { target: { value: "gsk_OnlyGroqAllowed99" } });
+    fireEvent.change(input, { target: { value: "«redacted:gsk_…»" } });
 
     const saveButton = screen.getByRole("button", { name: /Guardar y Activar Groq/i });
     fireEvent.click(saveButton);
 
     await waitFor(() => {
-      expect(saveKeySpy).toHaveBeenCalledWith("groq", "gsk_OnlyGroqAllowed99");
+      expect(saveKeySpy).toHaveBeenCalledWith("groq", "«redacted:gsk_…»");
       expect(setActiveSpy).toHaveBeenCalledWith("groq");
       expect(setCentralSpy).toHaveBeenCalledWith(false);
       expect(onConfigured).toHaveBeenCalledTimes(1);

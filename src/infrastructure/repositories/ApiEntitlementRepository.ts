@@ -8,6 +8,7 @@ import { HttpClient } from "../http/HttpClient";
 
 interface RawProductEntitlement {
   has_access?: boolean;
+  welcome_redeemed?: boolean;
   access_type?: ProductEntitlement["accessType"];
   product_id?: string;
   product_slug?: string;
@@ -64,7 +65,7 @@ export class ApiEntitlementRepository {
     slug = "lingua",
     options?: { force?: boolean },
   ): Promise<ProductEntitlement> {
-    if (import.meta.env.DEV) {
+    if (import.meta.env.DEV && !options?.force) {
       const user = localStorage.getItem("lingua_auth_user");
       if (user?.includes("dev-user-local")) {
         return {
@@ -99,9 +100,15 @@ export class ApiEntitlementRepository {
     const fetchPromise = (async (): Promise<ProductEntitlement> => {
       const raw = await HttpClient.get<RawProductEntitlement>(
         `${ENV.celaestBackUrl}/user/my/entitlements/${encodeURIComponent(slug)}`,
+        { cache: "no-store" },
       );
+      if (typeof raw?.has_access !== "boolean" ||
+          (raw.welcome_redeemed !== undefined && typeof raw.welcome_redeemed !== "boolean")) {
+        throw new Error("Respuesta de acceso inválida");
+      }
       const resolved: ProductEntitlement = {
         hasAccess: Boolean(raw?.has_access),
+        welcomeRedeemed: raw?.welcome_redeemed,
         accessType: raw?.access_type ?? "none",
         productId: raw?.product_id ?? DEFAULT_FREE_ENTITLEMENT.productId,
         productSlug: raw?.product_slug ?? slug,

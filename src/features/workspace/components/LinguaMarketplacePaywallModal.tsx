@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Lock, Sparkles, ExternalLink, RefreshCw, ShieldAlert, Tag } from "lucide-react";
 import { AppModal } from "../../../design-system/components/Modal/AppModal";
-import { ProductEntitlement } from "../../../domain/entities/ProductEntitlement";
+import { canOfferWelcome, ProductEntitlement } from "../../../domain/entities/ProductEntitlement";
 import { ENV } from "../../../shared/constants/env";
 
 export interface LinguaMarketplacePaywallModalProps {
@@ -21,13 +21,23 @@ export const LinguaMarketplacePaywallModal: React.FC<LinguaMarketplacePaywallMod
   isOpen, entitlement, featureName, isCheckoutLoading = false, isRefreshing = false, errorMessage = null, onClose, onCheckout, onRefreshEntitlement,
 }) => {
   const [coupon, setCoupon] = useState("");
+  const wasOpen = React.useRef(false);
+  React.useEffect(() => {
+    if (isOpen && !wasOpen.current) onRefreshEntitlement?.();
+    wasOpen.current = isOpen;
+  }, [isOpen, onRefreshEntitlement]);
+  React.useEffect(() => {
+    const reset = () => setCoupon("");
+    window.addEventListener("celaest:auth-changed", reset);
+    return () => window.removeEventListener("celaest:auth-changed", reset);
+  }, []);
   const close = () => { setCoupon(""); onClose(); };
   const isExpired = entitlement.status === "expired";
   const isActiveTrial =
     entitlement.hasAccess &&
     (entitlement.status === "trial" || entitlement.accessType === "trial");
   const isRevoked = entitlement.status === "revoked" || entitlement.status === "suspended" || entitlement.status === "cancelled";
-  const canClaimWelcomeTrial = !entitlement.hasAccess && (!entitlement.status || entitlement.status === "none");
+  const canClaimWelcomeTrial = !isRefreshing && canOfferWelcome(entitlement);
   const statusLabel = isRevoked
     ? "Licencia revocada o suspendida"
     : isExpired
@@ -35,24 +45,27 @@ export const LinguaMarketplacePaywallModal: React.FC<LinguaMarketplacePaywallMod
       : isActiveTrial
         ? "Prueba gratuita WELCOME activa"
         : "Licencia CELAEST Marketplace";
-  const titleText = isRevoked
+  const titleText = entitlement.hasAccess && !isActiveTrial ? "Acceso activo" : isRevoked
     ? "Acceso Restringido"
     : isExpired
       ? "Tu Licencia ha Expirado"
       : isActiveTrial
         ? "Tu prueba de Lingua está activa"
         : (featureName ? `Desbloquea ${featureName}` : `Desbloquea ${entitlement.productName || "Lingua Completo"}`);
-  const desc = isRevoked
+  const desc = entitlement.hasAccess && !isActiveTrial ? "Tu licencia de Lingua está activa." : isRevoked
     ? "Tu licencia fue revocada o suspendida. Reactívala o adquiere una nueva en CELAEST Marketplace para continuar."
     : isExpired
       ? `Tu periodo de acceso finalizó${entitlement.expiresAt ? ` el ${new Date(entitlement.expiresAt).toLocaleDateString()}` : ""}. Activa tu licencia completa para retomar todas tus bases y progreso.`
       : isActiveTrial
         ? "Continúa practicando sin pagar. La suscripción mensual es opcional."
+        : entitlement.welcomeRedeemed ? "Esta cuenta ya utilizó su prueba gratuita."
+        : !canClaimWelcomeTrial ? "Verifica el acceso de tu cuenta."
         : featureName ? `Activa tu licencia para desbloquear ${featureName} y todas las herramientas avanzadas.` : "Completaste la Base 01 de prueba. Reclama 15 días gratis con WELCOME o adquiere tu licencia completa.";
 
   const hasCoupon = coupon.trim().length > 0;
-  const trialAction = canClaimWelcomeTrial && (!hasCoupon || ["WELCOME", "BIENVENIDO"].includes(coupon.trim().toUpperCase()));
-  const btnText = isCheckoutLoading ? "Procesando…" : isActiveTrial ? "Continuar con mi prueba" : trialAction ? "Probar 15 días gratis · Sin tarjeta" : hasCoupon ? "Canjear cupón y desbloquear" : isExpired || isRevoked ? "Renovar Acceso Ahora" : "Comprar licencia mensual";
+  const welcomeCode = ["WELCOME", "BIENVENIDO"].includes(coupon.trim().toUpperCase());
+  const trialAction = canClaimWelcomeTrial && (!hasCoupon || welcomeCode);
+  const btnText = isRefreshing ? "Verificando acceso…" : isCheckoutLoading ? "Procesando…" : isActiveTrial ? "Continuar con mi prueba" : entitlement.hasAccess ? "Continuar" : welcomeCode && !canClaimWelcomeTrial ? "Prueba no disponible" : trialAction ? "Probar 15 días gratis · Sin tarjeta" : hasCoupon ? "Canjear cupón y desbloquear" : isExpired || isRevoked ? "Renovar Acceso Ahora" : "Comprar licencia mensual";
 
   const footerNode = (
     <div className="flex flex-col gap-2.5">
@@ -60,7 +73,7 @@ export const LinguaMarketplacePaywallModal: React.FC<LinguaMarketplacePaywallMod
         <span className="text-[11px] text-[var(--status-danger)] font-mono">{errorMessage}</span>
       )}
       <button
-        type="button" disabled={isCheckoutLoading || isRefreshing} onClick={() => isActiveTrial ? close() : onCheckout(trialAction ? "WELCOME" : coupon.trim() || undefined)}
+        type="button" disabled={isCheckoutLoading || isRefreshing || (!entitlement.hasAccess && welcomeCode && !canClaimWelcomeTrial)} onClick={() => entitlement.hasAccess ? close() : onCheckout(trialAction ? "WELCOME" : coupon.trim() || undefined)}
         style={{ background: "var(--gradient-primary)", boxShadow: "var(--shadow-button-glow)" }}
         className="w-full h-10 rounded-xl text-[var(--text-primary)] font-medium text-xs tracking-wide flex items-center justify-center gap-2 transition-opacity hover:opacity-95 cursor-pointer disabled:opacity-50"
       >
@@ -97,9 +110,9 @@ export const LinguaMarketplacePaywallModal: React.FC<LinguaMarketplacePaywallMod
         {canClaimWelcomeTrial && (
           <p className="rounded-xl border border-violet-400/50 p-3 text-xs text-violet-200">15 días sin tarjeta · Todas las bases y 200 peticiones de IA para cuentas elegibles.</p>
         )}
-        {!isActiveTrial && <div className="flex items-center gap-2 rounded-xl border border-[var(--glass-border)] bg-[var(--surface-0)]/80 px-3 py-2">
+        {!entitlement.hasAccess && <div className="flex items-center gap-2 rounded-xl border border-[var(--glass-border)] bg-[var(--surface-0)]/80 px-3 py-2">
           <Tag className="w-3.5 h-3.5 text-[var(--accent-violet-400)] shrink-0" />
-          <input type="text" value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder="¿Tienes un cupón? (ej. WELCOME o PROMO100)" className="bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] font-mono outline-none flex-1 uppercase tracking-wider" />
+          <input type="text" value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder="¿Tienes un cupón?" className="bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] font-mono outline-none flex-1 uppercase tracking-wider" />
           {coupon && (<button type="button" onClick={() => setCoupon("")} className="text-[10px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer">Limpiar</button>)}
         </div>}
         <div className="flex items-center justify-between rounded-xl border border-[var(--glass-border)] bg-[var(--surface-0)]/80 px-4 py-2.5">
